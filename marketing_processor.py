@@ -287,38 +287,38 @@ ROWS_KPI_SPEC = [
     (
         "Row 7",
         "Renew Adult Avg Occupancy",
-        "Clients in All Programs Average ('Latest Occupancy')",
-        "Sum of 'Count' for Renew category (FY27)",
+        "Clients in All Programs Average ('Occupancy Yearly Avg' for FY27)",
+        "Sum of 'Average' for Renew category in FY27 ('Occupancy Yearly Avg')",
     ),
     (
         "Row 8",
         "Renew Child Avg Occupancy",
-        "Clients in All Programs Average ('Latest Occupancy')",
-        "Sum of 'Latest Children Occupancy' for Renew category (FY27)",
+        "Clients in All Programs Average ('Occupancy Yearly Avg' for FY27)",
+        "Sum of 'Average (Child)' for Renew category in FY27 ('Occupancy Yearly Avg')",
     ),
     (
         "Row 9",
         "Turning Point Adult Avg Occupancy",
-        "Clients in All Programs Average ('Latest Occupancy')",
-        "Sum of 'Count' for TP Category (FY27)",
+        "Clients in All Programs Average ('Occupancy Yearly Avg' for FY27)",
+        "Sum of 'Average' for TP Category in FY27 ('Occupancy Yearly Avg')",
     ),
     (
         "Row 10",
         "Turning Point Child Avg Occupancy",
-        "Clients in All Programs Average ('Latest Occupancy')",
-        "Sum of 'Latest Children Occupancy' for TP Category (FY27)",
+        "Clients in All Programs Average ('Occupancy Yearly Avg' for FY27)",
+        "Sum of 'Average (Child)' for TP Category in FY27 ('Occupancy Yearly Avg')",
     ),
     (
         "Row 11",
         "Forward - Post Grad Adult Avg Occ",
-        "Clients in All Programs Average ('Latest Occupancy')",
-        "Sum of 'Count' for Forward & Post Grad Categories (FY27)",
+        "Clients in All Programs Average ('Occupancy Yearly Avg' for FY27)",
+        "Sum of 'Average' for Forward & Post Grad Categories in FY27 ('Occupancy Yearly Avg')",
     ),
     (
         "Row 12",
         "Forward - Post Grad Child Avg Occ",
-        "Clients in All Programs Average ('Latest Occupancy')",
-        "Sum of 'Latest Children Occupancy' for Forward & Post Grad Categories (FY27)",
+        "Clients in All Programs Average ('Occupancy Yearly Avg' for FY27)",
+        "Sum of 'Average (Child)' for Forward & Post Grad Categories in FY27 ('Occupancy Yearly Avg')",
     ),
     (
         "Row 13",
@@ -539,11 +539,15 @@ def parse_children_merged_file(fh_or_path):
   return clean_df_columns(df_clean)
 
 
-def _filter_occupancy_rows(df_occ, prog_list, target_categories=None):
+def _filter_occupancy_rows(df_occ, prog_list, target_categories=None, fy_label=None):
   if df_occ.empty or not prog_list:
     return pd.DataFrame()
   df = clean_df_columns(df_occ.copy())
   col_map = {str(c).lower().strip(): c for c in df.columns}
+  if fy_label:
+    fy_col = col_map.get("fy") or col_map.get("fy year") or col_map.get("year")
+    if fy_col:
+      df = df[df[fy_col].astype(str).str.strip().str.upper() == str(fy_label).strip().upper()]
   cat_col, prog_col = col_map.get("category"), col_map.get("program")
   if not prog_col:
     return pd.DataFrame()
@@ -567,28 +571,29 @@ def _filter_occupancy_rows(df_occ, prog_list, target_categories=None):
   ].copy()
 
 
-def get_adult_occupancy_value(df_occ, prog_list, target_categories=None):
-  df_sub = _filter_occupancy_rows(df_occ, prog_list, target_categories)
+def get_adult_occupancy_value(df_occ, prog_list, target_categories=None, fy_label=None):
+  df_sub = _filter_occupancy_rows(df_occ, prog_list, target_categories, fy_label=fy_label)
   if df_sub.empty:
     return 0
   col_map = {str(c).lower().strip(): c for c in df_sub.columns}
-  cnt_col = col_map.get("count")
+  cnt_col = col_map.get("average") or col_map.get("count")
   if not cnt_col:
     return 0
   clean_counts = (
       df_sub[cnt_col].astype(str).str.replace(",", "").str.strip()
   )
-  return int(pd.to_numeric(clean_counts, errors="coerce").fillna(0).sum())
+  total = pd.to_numeric(clean_counts, errors="coerce").fillna(0).sum()
+  return round(float(total), 2)
 
 
-def get_child_occupancy_value(df_occ, prog_list, target_categories=None):
-  df_sub = _filter_occupancy_rows(df_occ, prog_list, target_categories)
+def get_child_occupancy_value(df_occ, prog_list, target_categories=None, fy_label=None):
+  df_sub = _filter_occupancy_rows(df_occ, prog_list, target_categories, fy_label=fy_label)
   if df_sub.empty:
     return 0
   col_map = {str(c).lower().strip(): c for c in df_sub.columns}
   child_col = (
-      col_map.get("latest children occupancy")
-      or col_map.get("average (child)")
+      col_map.get("average (child)")
+      or col_map.get("latest children occupancy")
       or col_map.get("child count")
       or col_map.get("children")
   )
@@ -705,13 +710,15 @@ def count_babies_born_in_cityteam(
 def calculate_case_management_hours(
     df_occ, renew_progs, tp_progs, fy_key, weeks_to_date=52.0, is_chester=False
 ):
+  fy_filter = fy_key if fy_key == "FY27" else None
   renew_occ = get_adult_occupancy_value(
-      df_occ, renew_progs, target_categories=["Renew"]
+      df_occ, renew_progs, target_categories=["Renew"], fy_label=fy_filter
   )
   tp_occ = get_adult_occupancy_value(
       df_occ,
       tp_progs,
       target_categories=["Men Turning Point", "Women Turning Point"],
+      fy_label=fy_filter,
   )
   total_occ = renew_occ + tp_occ
   weekly_rate = 2.0 if is_chester else 1.0
@@ -1955,31 +1962,36 @@ def process_fiscal_year(fy_key, fy_info, gc, dfs, processed_kpi_records):
           },
       ])
     elif fy_key == "FY27":
+      occ_src_fy27 = dfs.get("occ_yearly", dfs["occ"])
       val_r7 = get_adult_occupancy_value(
-          dfs["occ"], renew_progs, target_categories=["Renew"]
+          occ_src_fy27, renew_progs, target_categories=["Renew"], fy_label="FY27"
       )
       val_r8 = get_child_occupancy_value(
-          dfs["occ"], renew_progs, target_categories=["Renew"]
+          occ_src_fy27, renew_progs, target_categories=["Renew"], fy_label="FY27"
       )
       val_r9 = get_adult_occupancy_value(
-          dfs["occ"],
+          occ_src_fy27,
           tp_progs,
           target_categories=["Men Turning Point", "Women Turning Point"],
+          fy_label="FY27",
       )
       val_r10 = get_child_occupancy_value(
-          dfs["occ"],
+          occ_src_fy27,
           tp_progs,
           target_categories=["Men Turning Point", "Women Turning Point"],
+          fy_label="FY27",
       )
       val_r11 = get_adult_occupancy_value(
-          dfs["occ"],
+          occ_src_fy27,
           all_loc_progs,
           target_categories=["Forward", "Post Grad", "Intern"],
+          fy_label="FY27",
       )
       val_r12 = get_child_occupancy_value(
-          dfs["occ"],
+          occ_src_fy27,
           all_loc_progs,
           target_categories=["Forward", "Post Grad", "Intern"],
+          fy_label="FY27",
       )
       log(
           f"   [{loc_name} FY27 Occupancy] Renew: {val_r7} adult / {val_r8} child | "
@@ -2138,6 +2150,10 @@ def process_fiscal_year(fy_key, fy_info, gc, dfs, processed_kpi_records):
           ignore_index=True,
       )
 
+    sobriety_grad_fy = "FY25" if fy_key == "FY27" else target_grad_fy
+    alum_metrics_sobriety, df_alum_sobriety = compute_native_alumni_metrics(
+        dfs["alumni_raw"], sobriety_grad_fy, renew_progs, loc_name, fy_key
+    )
     alum_metrics_renew, df_alum = compute_native_alumni_metrics(
         dfs["alumni_raw"], target_grad_fy, renew_progs, loc_name, fy_key
     )
@@ -2145,7 +2161,7 @@ def process_fiscal_year(fy_key, fy_info, gc, dfs, processed_kpi_records):
         {
             "row": ROW_SOBRIETY_RATE,
             "col": col_idx,
-            "val": alum_metrics_renew["sobriety"],
+            "val": alum_metrics_sobriety["sobriety"],
         },
         {
             "row": ROW_HOUSING_BURDEN_1YR,
@@ -2158,15 +2174,20 @@ def process_fiscal_year(fy_key, fy_info, gc, dfs, processed_kpi_records):
             "val": alum_metrics_renew["wage"],
         },
     ])
+    if not df_alum_sobriety.empty:
+      processed_kpi_records["Row 28"] = pd.concat(
+          [processed_kpi_records.get("Row 28", pd.DataFrame()), df_alum_sobriety],
+          ignore_index=True,
+      )
     if not df_alum.empty:
-      for r_key in ["Row 28", "Row 37", "Row 38"]:
+      for r_key in ["Row 37", "Row 38"]:
         processed_kpi_records[r_key] = pd.concat(
             [processed_kpi_records.get(r_key, pd.DataFrame()), df_alum],
             ignore_index=True,
         )
 
     val_r29 = calculate_case_management_hours(
-        dfs["occ"],
+        dfs.get("occ_yearly", dfs["occ"]) if fy_key == "FY27" else dfs["occ"],
         renew_progs,
         tp_progs,
         fy_key=fy_key,
@@ -2399,7 +2420,7 @@ def run_marketing_processor():
   except Exception:
     target_output_folder_id = input_folder_id
 
-  df_occ, df_ment_occ = pd.DataFrame(), pd.DataFrame()
+  df_occ, df_occ_yearly, df_ment_occ = pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
   try:
     kpi_folder_res = find_file_id(
         main_drive_service,
@@ -2438,6 +2459,12 @@ def run_marketing_processor():
         except Exception:
           pass
         try:
+          df_occ_yearly = clean_df_columns(
+              pd.DataFrame(occ_ss.worksheet("Occupancy Yearly Avg").get_all_records())
+          )
+        except Exception:
+          pass
+        try:
           df_ment_occ = clean_df_columns(
               pd.DataFrame(
                   occ_ss.worksheet("Latest Mentorship").get_all_records()
@@ -2456,6 +2483,10 @@ def run_marketing_processor():
           df_occ = clean_df_columns(
               pd.read_excel(xls, sheet_name="Latest Occupancy")
           )
+        if "Occupancy Yearly Avg" in xls.sheet_names:
+          df_occ_yearly = clean_df_columns(
+              pd.read_excel(xls, sheet_name="Occupancy Yearly Avg")
+          )
         if "Latest Mentorship" in xls.sheet_names:
           df_ment_occ = clean_df_columns(
               pd.read_excel(xls, sheet_name="Latest Mentorship")
@@ -2463,10 +2494,10 @@ def run_marketing_processor():
   except Exception as e:
     log(f"⚠️ Warning loading occupancy data: {e}")
 
-  if df_occ.empty:
-    log("⚠️ Warning: 'Latest Occupancy' DataFrame is empty; occupancy rows will evaluate to 0.")
+  if df_occ_yearly.empty:
+    log("⚠️ Warning: 'Occupancy Yearly Avg' DataFrame is empty; FY27 occupancy rows will evaluate to 0.")
   else:
-    log(f"   ✓ Loaded 'Latest Occupancy' with columns: {list(df_occ.columns)}")
+    log(f"   ✓ Loaded 'Occupancy Yearly Avg' with columns: {list(df_occ_yearly.columns)}")
 
   download_tasks = [
       ("renew", FILE_RENEW_NAME, input_folder_id),
@@ -2487,6 +2518,7 @@ def run_marketing_processor():
 
   dfs = {
       "occ": df_occ,
+      "occ_yearly": df_occ_yearly,
       "ment_occ": df_ment_occ,
       "renew_raw": clean_df_columns(
           pd.read_excel(downloads["renew"][0], header=3).iloc[:, 1:]

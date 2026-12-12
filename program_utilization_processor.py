@@ -215,8 +215,9 @@ def load_child_counts_by_program(drive_service, folder_id, header_row=1):
         print("⚠️  Warning: 'Parent Exit Date' column not found in children report; returning 0 child counts.")
         return {}, {}
 
-    parent_exit_dates = pd.to_datetime(df_children[resolved_parent_exit_col], errors="coerce")
-    df_children = df_children[parent_exit_dates.isna()].copy()
+    raw_exit = df_children[resolved_parent_exit_col].astype(str).str.strip().str.lower()
+    is_null_exit = df_children[resolved_parent_exit_col].isna() | raw_exit.isin({"", "nan", "none", "nat", "<na>"})
+    df_children = df_children[is_null_exit].copy()
     if df_children.empty:
         return {}, {}
 
@@ -571,6 +572,12 @@ def run_averages_processing(
     def get_fy_quarter(date):
         return f"{get_fy_label(date)} {get_quarter(date)}"
 
+    def get_year(date):
+        return get_fy_label(date)
+
+    def get_fy_year(date):
+        return get_fy_label(date)
+
     def read_tab(tab_name):
         for attempt in range(3):
             try:
@@ -688,6 +695,7 @@ def run_averages_processing(
         write_averages("Occupancy Weekly Avg",    compute_averages(occ_tab_tuples, get_week_label, get_fy_week_label, is_weekly=True, include_child_avg=True), "Week", include_child_avg=True)
         write_averages("Occupancy Monthly Avg",   compute_averages(occ_tab_tuples, get_month, get_fy_month, include_child_avg=True), "Month", include_child_avg=True)
         write_averages("Occupancy Quarterly Avg", compute_averages(occ_tab_tuples, get_quarter, get_fy_quarter, include_child_avg=True), "Quarter", include_child_avg=True)
+        write_averages("Occupancy Yearly Avg",    compute_averages(occ_tab_tuples, get_year, get_fy_year, include_child_avg=True), "Year", include_child_avg=True)
 
     result = read_tab("Mentorship")
     if result:
@@ -695,6 +703,7 @@ def run_averages_processing(
         write_averages("Mentorship Weekly Avg",    compute_averages([(df_m, mentor_progs, mentor_child_cols, "Mentorship")], get_week_label, get_fy_week_label, is_weekly=True), "Week")
         write_averages("Mentorship Monthly Avg",   compute_averages([(df_m, mentor_progs, mentor_child_cols, "Mentorship")], get_month, get_fy_month), "Month")
         write_averages("Mentorship Quarterly Avg", compute_averages([(df_m, mentor_progs, mentor_child_cols, "Mentorship")], get_quarter, get_fy_quarter), "Quarter")
+        write_averages("Mentorship Yearly Avg",    compute_averages([(df_m, mentor_progs, mentor_child_cols, "Mentorship")], get_year, get_fy_year), "Year")
 
     program_goals = {}
     try:
