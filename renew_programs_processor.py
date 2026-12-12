@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Renew Programs Processing Pipeline
-Processes Graduates, Occupancy, Retention, and ECM Clients tabs.
+Processes Graduates, Occupancy, Retention, Reasons for Exit, and ECM Clients tabs.
 Includes Weekly (FY26+), Monthly, and Quarterly Average tabs for Graduates.
 Dynamically pulls FY27 quarterly goals/capacity by city and annual graduate projections from Shared Drives.
 """
@@ -52,10 +52,10 @@ RENEW_SIX_MONTH_PROGRAMS = {
 
 # Mapping of Program Enrolling -> (City KPI Goal Filename, Worksheet Tab Name)
 PROGRAM_GOAL_FILES = {
-    "Chester Renew":      ("Chester FY27 KPI Goals",      "Men Renew"),
-    "Oakland Renew":      ("Oakland FY27 KPI Goals",      "Men Renew"),
-    "Portland Renew":     ("Portland FY27 KPI Goals",     "Men Renew"),
-    "San Jose Men Renew": ("San Jose Men FY27 KPI Goals", "Men Renew"),
+    "Chester Renew":      ("Chester FY27 KPI Goals",        "Men Renew"),
+    "Oakland Renew":      ("Oakland FY27 KPI Goals",        "Men Renew"),
+    "Portland Renew":     ("Portland FY27 KPI Goals",       "Men Renew"),
+    "San Jose Men Renew": ("San Jose Men FY27 KPI Goals",   "Men Renew"),
     "GV Renew":           ("San Jose Women FY27 KPI Goals", "GV Renew"),
 }
 
@@ -674,12 +674,17 @@ def run_renew_processing(
         df["Year Q"]  = (df["Year"].fillna("") + " " + df["Quarter"].fillna("")).str.strip()
 
         df["Entered Since Prior FY"] = (df[COL_EXIT_DATE].isna() | (gap > 30)).astype(int)
-        df["Exit After 30 Days"]     = (df[COL_EXIT_DATE].notna() & (gap > 30) & (~is_graduated)).astype(int)
+        df["Exit After 30 Days"]     = (df[COL_EXIT_DATE].notna() & (gap >= 31) & (~is_graduated)).astype(int)
+        not_completer_or_grad = ~df[COL_EXIT_REASON].fillna("").astype(str).str.lower().str.contains(
+            r"completer|graduation", regex=True
+        )
+        enrollment_days = (df[COL_EXIT_DATE] - df[COL_START_DATE]).dt.days
         df["Exit Before 30 Days"]  = (
+            not_completer_or_grad &
+            (enrollment_days < 31) &
             df[COL_EXIT_DATE].notna() &
-            (df[COL_EXIT_DATE] >= q_start_ts) &
-            (df[COL_EXIT_DATE] <= q_end_ts) &
-            (gap < 30)
+            (df[COL_START_DATE] >= q_start_ts) &
+            (df[COL_START_DATE] <= q_end_ts)
         ).astype(int)
         df["Graduated"]              = is_graduated.astype(int)
         df["Still in Program"]       = (in_current_q_cohort & is_active_at_q_end).astype(int)
@@ -691,6 +696,45 @@ def run_renew_processing(
             "Graduated", "Still in Program",
             "Still in Program(31days)/Graduated", "Achieved 31 days",
             "Still in Program(31days)/Graduated(Last Q)", "Achieved 31 days (Last Q)"
+        ]
+        df = df[[c for c in cols if c in df.columns]].copy()
+
+        df[COL_START_DATE] = fmt_date(df, COL_START_DATE)
+        df[COL_EXIT_DATE]  = fmt_date(df, COL_EXIT_DATE)
+        return df.reset_index(drop=True)
+
+    def process_exit_reasons(df_base):
+        df = df_base.copy()
+
+        df[COL_START_DATE] = pd.to_datetime(df[COL_START_DATE], errors="coerce")
+        df[COL_EXIT_DATE]  = pd.to_datetime(df[COL_EXIT_DATE],  errors="coerce")
+
+        df = df[df[COL_EXIT_DATE].notna()].copy()
+        df = (
+            df.sort_values([COL_EXIT_DATE, COL_START_DATE], ascending=[False, False], na_position="last")
+            .drop_duplicates(subset=[COL_RECORD_ID], keep="first")
+            .copy()
+        )
+
+        reason_lower = df[COL_EXIT_REASON].fillna("").astype(str).str.lower()
+        df = df[~reason_lower.str.contains(r"completer|graduation", regex=True)].copy()
+
+        df["Exit Reason Category"] = df[COL_EXIT_REASON].apply(categorize_exit_reason)
+        df["Year"]    = df[COL_EXIT_DATE].apply(constants.get_fiscal_year)
+        df["Quarter"] = df[COL_EXIT_DATE].apply(constants.get_fiscal_quarter)
+        df["Year Q"]  = (df["Year"].fillna("") + " " + df["Quarter"].fillna("")).str.strip()
+
+        cols = [
+            COL_NAME,
+            COL_RECORD_ID,
+            COL_PROGRAM,
+            COL_START_DATE,
+            COL_EXIT_DATE,
+            COL_EXIT_REASON,
+            "Exit Reason Category",
+            "Year",
+            "Quarter",
+            "Year Q",
         ]
         df = df[[c for c in cols if c in df.columns]].copy()
 
@@ -754,6 +798,9 @@ def run_renew_processing(
     print("Processing Retention...")
     df_ret = process_retention(df_base)
 
+    print("Processing Reasons for Exit...")
+    df_exit_reasons = process_exit_reasons(df_base)
+
     print("Processing ECM Clients...")
     df_ecm = process_ecm_clients(df_mod_raw)
 
@@ -771,11 +818,12 @@ def run_renew_processing(
         spreadsheet = gc.open_by_key(new_sheet['id'])
         print(f"📄 Created new: '{output_file}'")
 
-    write_tab(spreadsheet, "Raw Data",        df_raw)
-    write_tab(spreadsheet, "Renew Graduates", df_grad)
-    write_tab(spreadsheet, "Occupancy",       df_occ)
-    write_tab(spreadsheet, "Retention",       df_ret)
-    write_tab(spreadsheet, "ECM Clients",     df_ecm)
+    write_tab(spreadsheet, "Raw Data",         df_raw)
+    write_tab(spreadsheet, "Renew Graduates",  df_grad)
+    write_tab(spreadsheet, "Occupancy",        df_occ)
+    write_tab(spreadsheet, "Retention",        df_ret)
+    write_tab(spreadsheet, "Reasons for Exit", df_exit_reasons)
+    write_tab(spreadsheet, "ECM Clients",      df_ecm)
 
     print("\nComputing Renew Graduates Averages...")
     write_averages_tab(

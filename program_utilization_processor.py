@@ -1,8 +1,6 @@
-import re
 import time
 import warnings
 import pandas as pd
-import numpy as np
 import gspread
 from zoneinfo import ZoneInfo
 from gspread_dataframe import get_as_dataframe
@@ -102,12 +100,44 @@ PROGRAM_GOAL_FILES = {
     "San Jose Youth Collective":     ("San Jose Women FY27 KPI Goals", "Youth Collective"),
 }
 
+WOMEN_PROGRAMS = [
+    "Chester Women Turning Point", "Oakland Women Turning Point",
+    "GV Turning Point", "Heritage Home", "San Jose Youth Collective",
+    "Portland Community of Hope",
+    "GV Women's Forward", "San Jose Women's House of Light", "Oakland Forward Women",
+    "GV Renew",
+]
+
+CHILDREN_FILE_NAME = "Children in All Programs merged.xlsx"
+CHILDREN_LIVING_STATUSES = {"yes", "overnight visits"}
+CHILDREN_PROGRAM_COL = "Program Enrolling_2091"
+CHILDREN_LIVING_COL = "Living with parent at CT?"
+
+
+def is_post_grad_program_label(val):
+    s = str(val).strip().lower()
+    return s in INTERN_PROGRAM_NAMES or "intern" in s or "post grad" in s
+
+
+def normalize_program_name(val):
+    if pd.isna(val):
+        return ""
+    s = str(val).strip()
+    if not s or s.lower() == "nan":
+        return ""
+    aliases = {
+        "chester women's turning point": "Chester Women Turning Point",
+        "oakland forwad men": "Oakland Forward Men",
+        "program graduate intern": "Program Graduate Intern",
+        "leadership module": "Leadership Module",
+        "cdac trainee": "CDAC Trainee",
+        "unassigned post grad": "Unassigned Post Grad",
+        "unassigned intern": "Unassigned Post Grad",
+    }
+    return aliases.get(s.lower(), s)
+
 
 def load_fy27_occupancy_goals(drive_service, gc, active_quarter):
-    """
-    Reads each city's FY27 KPI Goals sheet using shared drive_utils helpers
-    and extracts the active-quarter 'Occupancy' goal (non-cumulative).
-    """
     metrics = load_program_goal_metrics(
         drive_service=drive_service,
         gc=gc,
@@ -121,24 +151,120 @@ def load_fy27_occupancy_goals(drive_service, gc, active_quarter):
     return metrics["occupancy"]
 
 
-def get_intern_program_value(row):
-    """
-    Prioritization Rule for ALL Interns (Program Graduate Intern, Leadership Module, CDAC Trainee):
-    - Check Post Graduate Program Association or Intern Program association.
-    - If both are null/missing, group under 'Unassigned Intern'.
-    """
-    post_grad = row.get("Post Graduate Program Association_6619")
-    intern_prog = row.get("Intern Program_6619")
+def _clean_optional_str(val):
+    if pd.isna(val):
+        return None
+    s = str(val).strip()
+    if not s or s.lower() in {"nan", "none", "nat", "<na>"}:
+        return None
+    return s
 
-    post_str = str(post_grad).strip() if pd.notna(post_grad) and str(post_grad).strip().lower() != "nan" else None
-    intern_str = str(intern_prog).strip() if pd.notna(intern_prog) and str(intern_prog).strip().lower() != "nan" else None
 
-    if post_str:
-        return post_str
-    if intern_str:
-        return intern_str
+def get_post_grad_program_value(row, col_map=None):
+    if col_map is None and hasattr(row, "index"):
+        col_map = {str(c).lower().strip(): c for c in row.index}
 
-    return "Unassigned Intern"
+    candidates = []
+    if col_map:
+        for key in (
+            "parent post grad program",
+            "parent post graduate program",
+            "post graduate program association_6619",
+            "post graduate program association",
+            "intern program_6619",
+            "intern program",
+        ):
+            if key in col_map:
+                candidates.append(col_map[key])
+        for c_lower, c_orig in col_map.items():
+            if any(tok in c_lower for tok in ("parent post grad", "parent post graduate", "post graduate program", "intern program")):
+                if c_orig not in candidates:
+                    candidates.append(c_orig)
+    else:
+        candidates = [
+            "Parent Post Grad Program",
+            "Parent Post Graduate Program",
+            "Post Graduate Program Association_6619",
+            "Post Graduate Program Association",
+            "Intern Program_6619",
+            "Intern Program",
+        ]
+
+    for col_name in candidates:
+        if col_name in row:
+            cleaned = _clean_optional_str(row[col_name])
+            if cleaned:
+                return cleaned
+
+    return "Unassigned Post Grad"
+
+
+def load_child_counts_by_program(drive_service, folder_id, header_row=1):
+    print(f"Downloading {CHILDREN_FILE_NAME} (header_row={header_row})...")
+    fh, _, _ = download_drive_file(drive_service, CHILDREN_FILE_NAME, folder_id)
+    df_children = load_raw(fh, header_row=header_row)
+
+    if df_children.empty:
+        return {}, {}
+
+    resolved_parent_exit_col = next(
+        (c for c in df_children.columns if str(c).strip().lower() == "parent exit date"),
+        None,
+    )
+    if resolved_parent_exit_col is None:
+        print("⚠️  Warning: 'Parent Exit Date' column not found in children report; returning 0 child counts.")
+        return {}, {}
+
+    parent_exit_dates = pd.to_datetime(df_children[resolved_parent_exit_col], errors="coerce")
+    df_children = df_children[parent_exit_dates.isna()].copy()
+    if df_children.empty:
+        return {}, {}
+
+    resolved_living_col = CHILDREN_LIVING_COL if CHILDREN_LIVING_COL in df_children.columns else next(
+        (c for c in df_children.columns if "living with parent" in str(c).lower()), None
+    )
+    if resolved_living_col is None:
+        print("⚠️  Warning: 'Living with parent at CT?' column not found in children report; returning 0 child counts.")
+        return {}, {}
+
+    resolved_prog_col = CHILDREN_PROGRAM_COL if CHILDREN_PROGRAM_COL in df_children.columns else next(
+        (c for c in df_children.columns if "program enrolling" in str(c).lower()), None
+    )
+    if resolved_prog_col is None:
+        print("⚠️  Warning: 'Program Enrolling_2091' column not found in children report; returning 0 child counts.")
+        return {}, {}
+
+    living_norm = df_children[resolved_living_col].astype(str).str.strip().str.lower()
+    df_filtered = df_children[living_norm.isin(CHILDREN_LIVING_STATUSES)].copy()
+    if df_filtered.empty:
+        return {}, {}
+
+    is_post_grad_child = df_filtered[resolved_prog_col].apply(is_post_grad_program_label)
+
+    df_regular = df_filtered[~is_post_grad_child].copy()
+    df_regular["_prog"] = df_regular[resolved_prog_col].apply(normalize_program_name)
+    df_regular = df_regular[df_regular["_prog"] != ""]
+    regular_counts = {
+        prog: int(cnt) for prog, cnt in df_regular.groupby("_prog").size().items()
+    }
+
+    df_post_grad_ch = df_filtered[is_post_grad_child].copy()
+    post_grad_counts = {}
+    if not df_post_grad_ch.empty:
+        col_map_ch = {str(c).lower().strip(): c for c in df_post_grad_ch.columns}
+        df_post_grad_ch["_prog"] = df_post_grad_ch.apply(
+            lambda r: normalize_program_name(get_post_grad_program_value(r, col_map_ch)), axis=1
+        )
+        df_post_grad_ch = df_post_grad_ch[df_post_grad_ch["_prog"] != ""]
+        post_grad_counts = {
+            prog: int(cnt) for prog, cnt in df_post_grad_ch.groupby("_prog").size().items()
+        }
+
+    print(
+        f"✅ Loaded child counts — regular programs: {len(regular_counts)} "
+        f"({len(df_regular)} rows), post grad assignments: {len(post_grad_counts)} ({len(df_post_grad_ch)} rows)"
+    )
+    return regular_counts, post_grad_counts
 
 
 def run_utilization_processing(
@@ -146,7 +272,9 @@ def run_utilization_processing(
     input_mentorship_file   = 'Mentorship.xlsx',
     input_utilization_file  = 'Clients in All Programs - Processed',
     input_folder_name       = None,
-    output_folder_name      = None
+    output_folder_name      = None,
+    children_folder_name    = None,
+    children_header_row     = 1,
 ):
     RAW_DATA_HEADER_ROW = 1
     RAW_DATA_START_COL = 1
@@ -159,12 +287,20 @@ def run_utilization_processing(
 
     input_folder_id = resolve_folder_id(drive_service, input_folder_name, "Input")
     output_folder_id = resolve_folder_id(drive_service, output_folder_name, "Output")
+    children_folder_id = resolve_folder_id(drive_service, children_folder_name, "Input") if children_folder_name else input_folder_id
 
     print(f"Downloading {input_report_file}...")
     report_stream, _, _ = download_drive_file(drive_service, input_report_file, input_folder_id)
     df_raw = load_raw(report_stream, header_row=RAW_DATA_HEADER_ROW, start_col=RAW_DATA_START_COL)
 
-    df_raw["_INTERN_RESOLVED"] = df_raw.apply(get_intern_program_value, axis=1)
+    col_map_raw = {str(c).lower().strip(): c for c in df_raw.columns}
+    df_raw["_POST_GRAD_RESOLVED"] = df_raw.apply(lambda r: get_post_grad_program_value(r, col_map_raw), axis=1)
+
+    regular_children_counts, post_grad_children_counts = load_child_counts_by_program(
+        drive_service=drive_service,
+        folder_id=children_folder_id,
+        header_row=children_header_row,
+    )
 
     df_mentorship = None
     try:
@@ -192,36 +328,15 @@ def run_utilization_processing(
         program_col = df_raw.columns[0]
 
     spreadsheet = gc.open_by_key(utilization_file_id)
-    tabs_to_update = ["Renew", "Men Turning Point", "Women Turning Point", "Forward", "Program Interns", "Other", "APH", "Elevate"]
+    tabs_to_update = ["Renew", "Men Turning Point", "Women Turning Point", "Forward", "Post Grad Program", "Other", "APH", "Elevate"]
 
-    non_intern_mask = ~df_raw[program_col].astype(str).str.strip().str.lower().isin(INTERN_PROGRAM_NAMES)
-    program_counts = df_raw[non_intern_mask][program_col].astype(str).str.strip().value_counts()
+    non_post_grad_mask = ~df_raw[program_col].astype(str).str.strip().str.lower().isin(INTERN_PROGRAM_NAMES)
+    program_counts = df_raw[non_post_grad_mask][program_col].astype(str).str.strip().value_counts()
 
-    is_intern_mask = df_raw[program_col].astype(str).str.strip().str.lower().isin(INTERN_PROGRAM_NAMES)
-    df_interns = df_raw[is_intern_mask].copy()
-    df_interns["Assigned_Program"] = df_interns.apply(get_intern_program_value, axis=1)
-    intern_counts_by_program = df_interns["Assigned_Program"].dropna().value_counts()
-
-    WOMEN_PROGRAMS = [
-        "Chester Women Turning Point", "Oakland Women Turning Point",
-        "GV Turning Point", "Heritage Home", "San Jose Youth Collective",
-        "Portland Community of Hope",
-        "GV Women's Forward", "San Jose Women's House of Light", "Oakland Forward Women",
-        "GV Renew"
-    ]
-    COL_CHILD = "Name of Child_6313"
-
-    def count_children_in_cell(val):
-        if pd.isna(val) or str(val).strip() == "":
-            return 0
-        parts = re.split(r'[,&]|\band\b', str(val).strip(), flags=re.IGNORECASE)
-        return len([p for p in parts if p.strip()])
-
-    children_counts = {}
-    if COL_CHILD in df_raw.columns:
-        for prog in WOMEN_PROGRAMS:
-            prog_df = df_raw[df_raw[program_col].astype(str).str.strip() == prog]
-            children_counts[prog] = int(prog_df[COL_CHILD].apply(count_children_in_cell).sum())
+    is_post_grad_mask = df_raw[program_col].astype(str).str.strip().str.lower().isin(INTERN_PROGRAM_NAMES)
+    df_post_grads = df_raw[is_post_grad_mask].copy()
+    df_post_grads["Assigned_Program"] = df_post_grads.apply(lambda r: get_post_grad_program_value(r, col_map_raw), axis=1)
+    post_grad_counts_by_program = df_post_grads["Assigned_Program"].dropna().value_counts()
 
     today_date = datetime.now(ZoneInfo("America/Los_Angeles")).strftime('%-m/%-d/%y')
 
@@ -230,8 +345,16 @@ def run_utilization_processing(
             sheet = spreadsheet.worksheet(tab_name)
             print(f"Updating tab: {tab_name}")
         except gspread.exceptions.WorksheetNotFound:
-            print(f"Warning: Tab '{tab_name}' not found. Skipping.")
-            continue
+            if tab_name == "Post Grad Program":
+                try:
+                    sheet = spreadsheet.worksheet("Program Interns")
+                    print("Updating legacy tab 'Program Interns' as Post Grad Program")
+                except gspread.exceptions.WorksheetNotFound:
+                    print(f"Warning: Tab '{tab_name}' not found. Skipping.")
+                    continue
+            else:
+                print(f"Warning: Tab '{tab_name}' not found. Skipping.")
+                continue
 
         df_sheet = get_as_dataframe(sheet)
         df_sheet = df_sheet.dropna(how='all')
@@ -249,40 +372,48 @@ def run_utilization_processing(
         if not df_sheet.empty:
             df_sheet.index = valid_dates[mask].strftime('%-m/%-d/%y')
 
-        if tab_name == "Program Interns":
+        is_post_grad_tab = (tab_name == "Post Grad Program" or sheet.title == "Program Interns")
+        active_child_counts = post_grad_children_counts if is_post_grad_tab else regular_children_counts
+
+        if is_post_grad_tab:
             raw_title_cols = [c for c in df_sheet.columns if str(c).strip().lower() in INTERN_PROGRAM_NAMES]
             if raw_title_cols:
                 df_sheet = df_sheet.drop(columns=raw_title_cols)
 
-            for prog in intern_counts_by_program.index:
+            for prog in post_grad_counts_by_program.index:
                 if prog not in df_sheet.columns:
                     df_sheet[prog] = 0
 
-        cols_list = list(df_sheet.columns)
-        for prog in WOMEN_PROGRAMS:
-            children_col = prog + " Number of Children"
-            if prog in cols_list and children_col not in cols_list:
-                insert_idx = cols_list.index(prog) + 1
-                df_sheet.insert(insert_idx, children_col, 0)
-                cols_list = list(df_sheet.columns)
+        if not is_post_grad_tab:
+            cols_list = list(df_sheet.columns)
+            for prog in WOMEN_PROGRAMS:
+                children_col = prog + " Number of Children"
+                if prog in cols_list and children_col not in cols_list:
+                    insert_idx = cols_list.index(prog) + 1
+                    df_sheet.insert(insert_idx, children_col, 0)
+                    cols_list = list(df_sheet.columns)
 
         for program in df_sheet.columns:
             clean_prog = str(program).strip()
             if clean_prog.endswith(" Number of Children"):
+                base_prog = normalize_program_name(clean_prog[:-len(" Number of Children")])
+                df_sheet.loc[today_date, program] = int(active_child_counts.get(base_prog, 0))
                 continue
 
-            if tab_name == "Program Interns":
-                count = int(intern_counts_by_program.get(clean_prog, 0))
+            if is_post_grad_tab:
+                count = int(post_grad_counts_by_program.get(clean_prog, 0))
             else:
                 count = int(program_counts.get(clean_prog, 0))
 
             df_sheet.loc[today_date, program] = count
+
             children_col = clean_prog + " Number of Children"
-            if clean_prog in WOMEN_PROGRAMS and children_col in df_sheet.columns:
-                df_sheet.loc[today_date, children_col] = children_counts.get(clean_prog, 0)
+            if children_col in df_sheet.columns:
+                base_prog = normalize_program_name(clean_prog)
+                df_sheet.loc[today_date, children_col] = int(active_child_counts.get(base_prog, 0))
 
         df_sheet.index.name = 'Date'
-        write_tab(spreadsheet, tab_name, df_sheet.reset_index())
+        write_tab(spreadsheet, sheet.title, df_sheet.reset_index())
 
     if df_mentorship is not None:
         try:
@@ -450,10 +581,11 @@ def run_averages_processing(
                     return None
                 df["Date"] = pd.to_datetime(df["Date"], errors="coerce", format="mixed")
                 df = df.dropna(subset=["Date"])
+                child_cols = [c for c in df.columns if str(c).endswith("Number of Children")]
                 prog_cols = [c for c in df.columns if c != "Date" and not str(c).endswith("Number of Children") and str(c) != "Total"]
                 if tab_name == "Mentorship":
                     prog_cols = [c for c in prog_cols if c in MENTOR_PROGRAMS]
-                return df, prog_cols
+                return df, prog_cols, child_cols
             except Exception as e:
                 if "429" in str(e) and attempt < 2:
                     print(f"   Rate limited on '{tab_name}', retrying in 30s...")
@@ -463,9 +595,9 @@ def run_averages_processing(
                     return None
         return None
 
-    def compute_averages(tab_tuples, period_fn, fy_period_fn=None, is_weekly=False):
+    def compute_averages(tab_tuples, period_fn, fy_period_fn=None, is_weekly=False, include_child_avg=False):
         rows = []
-        for df, prog_cols, tab_name in tab_tuples:
+        for df, prog_cols, child_cols, tab_name in tab_tuples:
             if df.empty:
                 continue
             df = df.copy()
@@ -474,6 +606,11 @@ def run_averages_processing(
             df["_fy"] = df["Date"].apply(get_fy_label)
             if is_weekly:
                 df["_week_date"] = df["Date"].apply(get_week_start_date)
+
+            child_col_lookup = {
+                normalize_program_name(str(c)[:-len(" Number of Children")]).lower(): c
+                for c in child_cols
+            }
 
             for period, grp in df.groupby("_period", sort=False):
                 fy = grp["_fy"].iloc[0]
@@ -486,7 +623,7 @@ def run_averages_processing(
                     vals = pd.to_numeric(grp[prog], errors="coerce").dropna()
                     avg = round(vals.mean(), 2) if not vals.empty else 0
 
-                    cat = "Intern" if tab_name == "Program Interns" else PROGRAM_CATEGORY.get(prog, "Other")
+                    cat = "Post Grad" if tab_name in ("Post Grad Program", "Program Interns") else PROGRAM_CATEGORY.get(prog, "Other")
 
                     row_dict = {
                         "FY": fy,
@@ -495,18 +632,30 @@ def run_averages_processing(
                         "Date": week_date,
                         "Category": cat,
                         "Program": prog,
-                        "Average": avg
+                        "Average": avg,
                     }
+
+                    if include_child_avg:
+                        matched_child_col = child_col_lookup.get(normalize_program_name(prog).lower())
+                        if matched_child_col and matched_child_col in grp.columns:
+                            c_vals = pd.to_numeric(grp[matched_child_col], errors="coerce").dropna()
+                            child_avg = round(c_vals.mean(), 2) if not c_vals.empty else 0
+                        else:
+                            child_avg = 0
+                        row_dict["Average (Child)"] = child_avg
+
                     rows.append(row_dict)
         return pd.DataFrame(rows)
 
-    def write_averages(tab_name, df_avg, period_col_name):
+    def write_averages(tab_name, df_avg, period_col_name, include_child_avg=False):
         df_out = df_avg.rename(columns={
             "Period": period_col_name,
             "FY Period": f"FY {period_col_name}"
         })
 
         cols = ["FY", period_col_name, f"FY {period_col_name}", "Date", "Category", "Program", "Average"]
+        if include_child_avg:
+            cols.append("Average (Child)")
         df_out = df_out[[c for c in cols if c in df_out.columns]]
 
         try:
@@ -525,25 +674,27 @@ def run_averages_processing(
         write_tab(out_ss, tab_name, df_out)
         print(f"✅ {tab_name} written")
 
-    occ_tabs = ["Renew", "Men Turning Point", "Women Turning Point", "Forward", "Program Interns", "Other", "APH", "Elevate"]
+    occ_tabs = ["Renew", "Men Turning Point", "Women Turning Point", "Forward", "Post Grad Program", "Other", "APH", "Elevate"]
     occ_tab_tuples = []
     for tab_name in occ_tabs:
         result = read_tab(tab_name)
+        if result is None and tab_name == "Post Grad Program":
+            result = read_tab("Program Interns")
         if result:
-            df_tab, prog_cols = result
-            occ_tab_tuples.append((df_tab, prog_cols, tab_name))
+            df_tab, prog_cols, child_cols = result
+            occ_tab_tuples.append((df_tab, prog_cols, child_cols, tab_name))
 
     if occ_tab_tuples:
-        write_averages("Occupancy Weekly Avg",    compute_averages(occ_tab_tuples, get_week_label, get_fy_week_label, is_weekly=True), "Week")
-        write_averages("Occupancy Monthly Avg",   compute_averages(occ_tab_tuples, get_month, get_fy_month), "Month")
-        write_averages("Occupancy Quarterly Avg", compute_averages(occ_tab_tuples, get_quarter, get_fy_quarter), "Quarter")
+        write_averages("Occupancy Weekly Avg",    compute_averages(occ_tab_tuples, get_week_label, get_fy_week_label, is_weekly=True, include_child_avg=True), "Week", include_child_avg=True)
+        write_averages("Occupancy Monthly Avg",   compute_averages(occ_tab_tuples, get_month, get_fy_month, include_child_avg=True), "Month", include_child_avg=True)
+        write_averages("Occupancy Quarterly Avg", compute_averages(occ_tab_tuples, get_quarter, get_fy_quarter, include_child_avg=True), "Quarter", include_child_avg=True)
 
     result = read_tab("Mentorship")
     if result:
-        df_m, mentor_progs = result
-        write_averages("Mentorship Weekly Avg",    compute_averages([(df_m, mentor_progs, "Mentorship")], get_week_label, get_fy_week_label, is_weekly=True), "Week")
-        write_averages("Mentorship Monthly Avg",   compute_averages([(df_m, mentor_progs, "Mentorship")], get_month, get_fy_month), "Month")
-        write_averages("Mentorship Quarterly Avg", compute_averages([(df_m, mentor_progs, "Mentorship")], get_quarter, get_fy_quarter), "Quarter")
+        df_m, mentor_progs, mentor_child_cols = result
+        write_averages("Mentorship Weekly Avg",    compute_averages([(df_m, mentor_progs, mentor_child_cols, "Mentorship")], get_week_label, get_fy_week_label, is_weekly=True), "Week")
+        write_averages("Mentorship Monthly Avg",   compute_averages([(df_m, mentor_progs, mentor_child_cols, "Mentorship")], get_month, get_fy_month), "Month")
+        write_averages("Mentorship Quarterly Avg", compute_averages([(df_m, mentor_progs, mentor_child_cols, "Mentorship")], get_quarter, get_fy_quarter), "Quarter")
 
     program_goals = {}
     try:
@@ -553,40 +704,44 @@ def run_averages_processing(
         print(f"⚠️  Could not load FY27 Occupancy Goals: {e}")
 
     latest_occ_rows = []
-    for tab_name in occ_tabs:
-        result = read_tab(tab_name)
-        if result:
-            df_tab, prog_cols = result
-            if df_tab.empty:
-                continue
-            latest_date = df_tab["Date"].max()
-            latest_row = df_tab[df_tab["Date"] == latest_date].iloc[0]
-            for prog in prog_cols:
-                if prog in latest_row:
-                    cat = "Intern" if tab_name == "Program Interns" else PROGRAM_CATEGORY.get(prog, "Other")
-                    latest_occ_rows.append({
-                        "Date": latest_date.strftime("%-m/%-d/%y"),
-                        "Category": cat,
-                        "Program": prog,
-                        "Count": pd.to_numeric(latest_row[prog], errors="coerce")
-                    })
+    for df_tab, prog_cols, child_cols, tab_name in occ_tab_tuples:
+        if df_tab.empty:
+            continue
+        latest_date = df_tab["Date"].max()
+        latest_row = df_tab[df_tab["Date"] == latest_date].iloc[0]
+        child_col_lookup = {
+            normalize_program_name(str(c)[:-len(" Number of Children")]).lower(): c
+            for c in child_cols
+        }
+        for prog in prog_cols:
+            if prog in latest_row:
+                cat = "Post Grad" if tab_name in ("Post Grad Program", "Program Interns") else PROGRAM_CATEGORY.get(prog, "Other")
+                matched_child_col = child_col_lookup.get(normalize_program_name(prog).lower())
+                child_count = pd.to_numeric(latest_row[matched_child_col], errors="coerce") if matched_child_col and matched_child_col in latest_row else 0
+                latest_occ_rows.append({
+                    "Date": latest_date.strftime("%-m/%-d/%y"),
+                    "Category": cat,
+                    "Program": prog,
+                    "Count": pd.to_numeric(latest_row[prog], errors="coerce"),
+                    "Latest Children Occupancy": 0 if pd.isna(child_count) else round(float(child_count), 2),
+                })
 
     if latest_occ_rows:
         df_latest_occ = pd.DataFrame(latest_occ_rows)
         df_latest_occ["Count"] = df_latest_occ["Count"].fillna(0)
 
         df_latest_occ["FY Q Goal"] = df_latest_occ.apply(
-            lambda r: program_goals.get(r["Program"], 0) if r["Category"] != "Intern" else 0, axis=1
+            lambda r: program_goals.get(r["Program"], 0) if r["Category"] != "Post Grad" else 0, axis=1
         )
 
-        df_latest_occ = df_latest_occ[["Date", "Category", "Program", "Count", "FY Q Goal"]]
+        df_latest_occ = df_latest_occ[["Date", "Category", "Program", "Count", "Latest Children Occupancy", "FY Q Goal"]]
 
         write_tab(out_ss, "Latest Occupancy", df_latest_occ)
-        print("✅ Latest Occupancy tab written with FY Q Goal column")
+        print("✅ Latest Occupancy tab written with Latest Children Occupancy and FY Q Goal columns")
 
     result = read_tab("Mentorship")
     if result:
-        df_m2, mentor_progs2 = result
+        df_m2, mentor_progs2, _ = result
         if not df_m2.empty:
             latest_date = df_m2["Date"].max()
             latest_row = df_m2[df_m2["Date"] == latest_date].iloc[0]

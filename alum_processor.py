@@ -403,16 +403,22 @@ def run_alum_processing(
     lw_criteria_map = load_fy27_lw_criteria(drive_service, gc)
     print(f"✅ Loaded FY27 Living Wage Criteria (B5): {lw_criteria_map}")
 
-    target_fy_num = constants.fy_num - 1
-    target_fy_str = f"FY{str(target_fy_num)[-2:]}"
+    target_sobriety_fy_str = getattr(constants, "PP_FY_LABEL", None)
+    if not target_sobriety_fy_str:
+        target_sobriety_fy_str = f"FY{str(constants.fy_num - 2)[-2:]}"
 
-    q_num = getattr(constants, "q_num", None)
-    if q_num is None:
+    target_fy_str = getattr(constants, "PRIOR_FY_LABEL", None)
+    if not target_fy_str:
+        target_fy_str = f"FY{str(constants.fy_num - 1)[-2:]}"
+
+    q_str = str(getattr(constants, "Q_LABEL", "") or "").strip().upper()
+    if not q_str:
         m = datetime.date.today().month
         q_num = 1 if m in (9, 10, 11) else (2 if m in (12, 1, 2) else (3 if m in (3, 4, 5) else 4))
-    target_quarter_str = f"Q{q_num}"
+        q_str = f"Q{q_num}"
+    target_quarter_str = q_str if q_str.startswith("Q") else f"Q{q_str}"
 
-    print(f"   Sobriety Cohort: {target_fy_str} (Q1 - Q4)")
+    print(f"   Sobriety Cohort: {target_sobriety_fy_str} (Q1 - Q4)")
     print(f"   Living Wage & Housing Cohort: {target_fy_str} {target_quarter_str} ONLY (1 year ago)")
 
     input_folder_id = resolve_folder_id(drive_service, input_folder_name, "Input")
@@ -525,7 +531,7 @@ def run_alum_processing(
         results_df["Latest Program"] = None
 
     sobriety_cohort_df = (
-        results_df[results_df["Year"] == target_fy_str].copy()
+        results_df[results_df["Year"] == target_sobriety_fy_str].copy()
         if not results_df.empty else pd.DataFrame()
     )
 

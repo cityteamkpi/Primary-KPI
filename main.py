@@ -92,6 +92,26 @@ def run_my_script(request):
             )
             results.append("@Work Processing Complete.")
 
+        if task in ["marketing", "all"]:
+            from marketing_processor import run_marketing_processor
+            print("Running Marketing Processor...")
+            run_marketing_processor()
+            results.append("Marketing Processing Complete.")
+
+        if task in ["ops", "all"]:
+            from ops_processor import run_ops_processing
+            print("Running Ops Processor...")
+            run_ops_processing(
+                input_folder_name=input_folder
+            )
+            results.append("Ops Processing Complete.")
+
+        if task in ["attendance", "all"]:
+            from attendance_processor import run_attendance_processing
+            print("Running Attendance Processor...")
+            run_attendance_processing()
+            results.append("Attendance Processing Complete.")
+
         final_msg = " | ".join(results)
         print(f"Success: {final_msg}")
         return final_msg, 200
@@ -111,7 +131,7 @@ def run_my_script(request):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Local runner for KPI processors")
-    parser.add_argument("--task", choices=["renew", "alum", "util", "impact", "tp", "atwork", "all"], default="all", help="Task to run")
+    parser.add_argument("--task", choices=["renew", "alum", "util", "impact", "tp", "atwork", "marketing", "ops", "attendance", "all"], default="all", help="Task to run")
 
     args = parser.parse_args()
 
@@ -163,5 +183,22 @@ if __name__ == "__main__":
                 input_folder_name=input_folder,
                 output_folder_name=output_folder
             )
+
+        if args.task in ["marketing", "all"]:
+            from marketing_processor import run_marketing_processor
+            print("Running Marketing Processor...")
+            run_marketing_processor()
+
+        if args.task in ["ops", "all"]:
+            from ops_processor import run_ops_processing
+            print("Running Ops Processor...")
+            run_ops_processing(
+                input_folder_name=input_folder
+            )
+
+        if args.task in ["attendance", "all"]:
+            from attendance_processor import run_attendance_processing
+            print("Running Attendance Processor...")
+            run_attendance_processing()
     except Exception as e:
         print(f"Error during CLI execution: {e}")

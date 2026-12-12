@@ -21,7 +21,7 @@ INTERN_PROGRAM_NAMES = {
     "leadership module",
     "cdac trainee",
 }
-INTERN_AND_FORWARD_PROGRAM_NAMES = {
+POST_GRAD_AND_FORWARD_PROGRAM_NAMES = {
     "program graduate intern",
     "leadership module",
     "cdac trainee",
@@ -87,6 +87,7 @@ FY_CONFIGS = {
 FILE_OCCUPANCY_NAME = "Clients in All Programs Average"
 FILE_RENEW_NAME = "Renew Programs Report.xlsx"
 FILE_TP_NAME = "Turning Point Report.xlsx"
+FILE_CHILDREN_MERGED_NAME = "Children in All Programs merged.xlsx"
 FILE_BAPTISMS_NAME = "CityTeam Baptisms.xlsx"
 FILE_MENTOR_NAME = "Mentorship.xlsx"
 FILE_REUNIF_NAME = "Family Reunifications.xlsx"
@@ -109,7 +110,7 @@ PROGRAM_MAP = {
     "San Jose Men": {
         "renew": ["San Jose Men Renew"],
         "tp": ["San Jose Men Turning Point"],
-        "fwd_intern": ["GV Men's Forward"],
+        "fwd_post_grad": ["GV Men's Forward"],
         "connect": ["San Jose Men Connect"],
     },
     "San Jose Women": {
@@ -119,7 +120,7 @@ PROGRAM_MAP = {
             "Heritage Home",
             "San Jose Youth Collective",
         ],
-        "fwd_intern": [
+        "fwd_post_grad": [
             "GV Women's Forward",
             "San Jose Women's House of Light",
         ],
@@ -131,13 +132,13 @@ PROGRAM_MAP = {
             "Oakland Men Turning Point",
             "Oakland Youth Collective",
         ],
-        "fwd_intern": ["Oakland Forward Men", "Oakland Forwad Men"],
+        "fwd_post_grad": ["Oakland Forward Men", "Oakland Forwad Men"],
         "connect": [],
     },
     "Oakland Women": {
         "renew": [],
         "tp": ["Oakland Women Turning Point"],
-        "fwd_intern": ["Oakland Forward Women"],
+        "fwd_post_grad": ["Oakland Forward Women"],
         "connect": [],
     },
     "Portland Men": {
@@ -146,13 +147,13 @@ PROGRAM_MAP = {
             "Portland Men Turning Point",
             "Portland Youth Collective",
         ],
-        "fwd_intern": ["Portland Forward"],
+        "fwd_post_grad": ["Portland Forward"],
         "connect": [],
     },
     "Portland Women": {
         "renew": [],
         "tp": ["Portland Community of Hope"],
-        "fwd_intern": [],
+        "fwd_post_grad": [],
         "connect": [],
     },
     "Chester Men": {
@@ -161,7 +162,7 @@ PROGRAM_MAP = {
             "Chester Men Turning Point",
             "Chester Turning Point",
         ],
-        "fwd_intern": ["Chester Forward"],
+        "fwd_post_grad": ["Chester Forward"],
         "connect": [],
     },
     "Chester Women": {
@@ -170,12 +171,11 @@ PROGRAM_MAP = {
             "Chester Women Turning Point",
             "Chester Women's Turning Point",
         ],
-        "fwd_intern": [],
+        "fwd_post_grad": [],
         "connect": [],
     },
 }
 
-# Complete all-program mapping by City & Gender for Spiritual (Rows 25-27) & @Work (Rows 31-36)
 ALL_CITY_PROGRAMS_MAP = {
     "San Jose Men": {
         "san jose men renew",
@@ -236,12 +236,16 @@ ROW_RES_NEW_ADULT_ENROLLMENTS = 5
 ROW_RES_NEW_CHILD_ENROLLMENTS = 6
 
 ROW_RENEW_ADULT_AVG_OCCUPANCY = 7
+ROW_RENEW_CHILD_AVG_OCCUPANCY = 8
 ROW_TP_ADULT_AVG_OCCUPANCY = 9
-ROW_FWD_INTERN_ADULT_AVG_OCCUPANCY = 11
+ROW_TP_CHILD_AVG_OCCUPANCY = 10
+ROW_FWD_POST_GRAD_ADULT_AVG_OCCUPANCY = 11
+ROW_FWD_POST_GRAD_CHILD_AVG_OCCUPANCY = 12
+ROW_BABIES_BORN_IN_CT = 13
 
-ROW_RENEW_ADULT_NIGHTS = 14
-ROW_TP_ADULT_NIGHTS = 15
-ROW_FWD_INTERN_NIGHTS = 16
+ROW_RENEW_ADULT_NIGHTS = 15
+ROW_TP_ADULT_NIGHTS = 16
+ROW_FWD_POST_GRAD_NIGHTS = 17
 
 ROW_RENEW_GRADUATIONS = 21
 ROW_TP_GRADUATIONS = 22
@@ -272,16 +276,13 @@ ROWS_KPI_SPEC = [
         "Row 5",
         "Res. New Adult Enrollments",
         "Renew Programs Report / Turning Point Report",
-        (
-            "Count of unique [Record ID, Program Enrolling] starting Renew/TP"
-            " in FY"
-        ),
+        "Count of unique [Record ID, Program Enrolling] starting Renew/TP in FY",
     ),
     (
         "Row 6",
         "Res. New Child Enrollments",
-        "Renew Programs Report / Turning Point Report",
-        "Sum of 'Number of Children' for Renew/TP enrollments in FY",
+        "Children in All Programs merged.xlsx",
+        "Count of children with Child Profile Creation Date in FY for Renew/TP programs (FY27)",
     ),
     (
         "Row 7",
@@ -290,32 +291,56 @@ ROWS_KPI_SPEC = [
         "Sum of 'Count' for Renew category (FY27)",
     ),
     (
+        "Row 8",
+        "Renew Child Avg Occupancy",
+        "Clients in All Programs Average ('Latest Occupancy')",
+        "Sum of 'Latest Children Occupancy' for Renew category (FY27)",
+    ),
+    (
         "Row 9",
         "Turning Point Adult Avg Occupancy",
         "Clients in All Programs Average ('Latest Occupancy')",
         "Sum of 'Count' for TP Category (FY27)",
     ),
     (
-        "Row 11",
-        "Forward - Intern Adult Avg Occ",
+        "Row 10",
+        "Turning Point Child Avg Occupancy",
         "Clients in All Programs Average ('Latest Occupancy')",
-        "Sum of 'Count' for Forward & Intern Categories (FY27)",
+        "Sum of 'Latest Children Occupancy' for TP Category (FY27)",
     ),
     (
-        "Row 14",
+        "Row 11",
+        "Forward - Post Grad Adult Avg Occ",
+        "Clients in All Programs Average ('Latest Occupancy')",
+        "Sum of 'Count' for Forward & Post Grad Categories (FY27)",
+    ),
+    (
+        "Row 12",
+        "Forward - Post Grad Child Avg Occ",
+        "Clients in All Programs Average ('Latest Occupancy')",
+        "Sum of 'Latest Children Occupancy' for Forward & Post Grad Categories (FY27)",
+    ),
+    (
+        "Row 13",
+        "Babies Born in a CityTeam Location",
+        "Children in All Programs merged.xlsx",
+        "Count of rows with Born in CityTeam == 'Yes' and Child DOB in FY window",
+    ),
+    (
+        "Row 15",
         "Renew Adult Nights of Shelter",
         "Formula Calculation",
         "Row 7 * 365 (FY26) | Row 7 * 7 * weeks_to_date (FY27)",
     ),
     (
-        "Row 15",
+        "Row 16",
         "Turning Point Adult Nights",
         "Formula Calculation",
         "Row 9 * 365 (FY26) | Row 9 * 7 * weeks_to_date (FY27)",
     ),
     (
-        "Row 16",
-        "Forward - Intern Nights",
+        "Row 17",
+        "Forward - Post Grad Nights",
         "Formula Calculation",
         "Row 11 * 365 (FY26) | Row 11 * 7 * weeks_to_date (FY27)",
     ),
@@ -336,7 +361,7 @@ ROWS_KPI_SPEC = [
         "Turning Point Housed",
         "Turning Point Report.xlsx",
         (
-            "Count of unique clients (incl. Interns) with Date of Housing Check"
+            "Count of unique clients (incl. Post Grads) with Date of Housing Check"
             " (fallback Exit Date) in FY & (Housed=='Yes' or Date of Housing"
             " Check not null)"
         ),
@@ -345,10 +370,7 @@ ROWS_KPI_SPEC = [
         "Row 25",
         "Families Reunified",
         "Family Reunifications.xlsx",
-        (
-            "Count of unique client reunifications occurring in FY (all city"
-            " programs)"
-        ),
+        "Count of unique client reunifications occurring in FY (all city programs)",
     ),
     (
         "Row 26",
@@ -363,28 +385,19 @@ ROWS_KPI_SPEC = [
         "Row 27",
         "Baptisms",
         "CityTeam Baptisms.xlsx",
-        (
-            "Count of unique client baptism dates occurring in FY (all city"
-            " programs)"
-        ),
+        "Count of unique client baptism dates occurring in FY (all city programs)",
     ),
     (
         "Row 28",
         "Sobriety Rate",
         "All Programs All Alumni KPIs.xlsx",
-        (
-            "Proportion of prior FY Renew graduates sustaining post-grad"
-            " sobriety"
-        ),
+        "Proportion of prior FY Renew graduates sustaining post-grad sobriety",
     ),
     (
         "Row 29",
         "Case Management Hours",
         "Formula Calculation",
-        (
-            "(Row 7 + Row 9) * Multiplier (FY26: 52/104; FY27: 1.0/2.0 *"
-            " weeks_to_date)"
-        ),
+        "(Row 7 + Row 9) * Multiplier (FY26: 52/104; FY27: 1.0/2.0 * weeks_to_date)",
     ),
     (
         "Row 31",
@@ -396,10 +409,7 @@ ROWS_KPI_SPEC = [
         "Row 32",
         "Credentials Attained",
         "All Programs @Work Fiscal Year Impacts.xlsx",
-        (
-            "Total count of 35 industry cert dates earned in FY (all city"
-            " programs)"
-        ),
+        "Total count of 35 industry cert dates earned in FY (all city programs)",
     ),
     (
         "Row 33",
@@ -414,10 +424,7 @@ ROWS_KPI_SPEC = [
         "Row 34",
         "Driver's Licenses",
         "All Programs @Work Fiscal Year Impacts.xlsx",
-        (
-            "Count of unique driver's licenses obtained in FY (all city"
-            " programs)"
-        ),
+        "Count of unique driver's licenses obtained in FY (all city programs)",
     ),
     (
         "Row 35",
@@ -429,19 +436,13 @@ ROWS_KPI_SPEC = [
         "Row 36",
         "Bank Accounts Obtained",
         "All Programs @Work Fiscal Year Impacts.xlsx",
-        (
-            "Count of unique bank account dates obtained in FY (all city"
-            " programs)"
-        ),
+        "Count of unique bank account dates obtained in FY (all city programs)",
     ),
     (
         "Row 37",
         "Housing Burden Under 30%",
         "All Programs All Alumni KPIs.xlsx",
-        (
-            "Proportion of prior FY Renew graduates with housing cost <= 30% of"
-            " income"
-        ),
+        "Proportion of prior FY Renew graduates with housing cost <= 30% of income",
     ),
     (
         "Row 38",
@@ -456,37 +457,25 @@ ROWS_KPI_SPEC = [
         "Row 43",
         "Justice Involved",
         "Clients in All Programs.xlsx",
-        (
-            "% of Row 5 enrollments (Start Date_2090) with 'justice' in Reason"
-            " for reaching out"
-        ),
+        "% of Row 5 enrollments (Start Date_2090) with 'justice' in Reason for reaching out",
     ),
     (
         "Row 44",
         "Homelessness",
         "Clients in All Programs.xlsx",
-        (
-            "% of Row 5 enrollments (Start Date_2090) with 'homeless' in Reason"
-            " for reaching out"
-        ),
+        "% of Row 5 enrollments (Start Date_2090) with 'homeless' in Reason for reaching out",
     ),
     (
         "Row 45",
         "Substance Abuse",
         "Clients in All Programs.xlsx",
-        (
-            "% of Row 5 enrollments (Start Date_2090) with 'substance abuse' in"
-            " Reason for reaching out"
-        ),
+        "% of Row 5 enrollments (Start Date_2090) with 'substance abuse' in Reason for reaching out",
     ),
     (
         "Row 46",
         "Domestic Violence",
         "Clients in All Programs.xlsx",
-        (
-            "% of Row 5 Women enrollments (Start Date_2090) with 'domestic"
-            " violence' in Reason for reaching out"
-        ),
+        "% of Row 5 Women enrollments (Start Date_2090) with 'domestic violence' in Reason for reaching out",
     ),
 ]
 
@@ -535,18 +524,29 @@ def parse_clients_all_file(fh_or_path):
   return clean_df_columns(df_clean)
 
 
-def get_adult_occupancy_value(df_occ, prog_list, target_categories=None):
+def parse_children_merged_file(fh_or_path):
+  try:
+    df_temp = pd.read_excel(fh_or_path, header=None)
+  except Exception:
+    df_temp = pd.read_csv(fh_or_path, header=None)
+  if df_temp.shape[0] <= 2:
+    return pd.DataFrame()
+  start_col = 1 if pd.isna(df_temp.iloc[1, 0]) or str(df_temp.iloc[1, 0]).strip() == "" else 0
+  headers = [str(v).strip() for v in df_temp.iloc[1, start_col:].tolist()]
+  df_clean = df_temp.iloc[2:, start_col:].copy()
+  df_clean.columns = headers
+  df_clean = df_clean.dropna(how="all").reset_index(drop=True)
+  return clean_df_columns(df_clean)
+
+
+def _filter_occupancy_rows(df_occ, prog_list, target_categories=None):
   if df_occ.empty or not prog_list:
-    return 0
+    return pd.DataFrame()
   df = clean_df_columns(df_occ.copy())
   col_map = {str(c).lower().strip(): c for c in df.columns}
-  cat_col, prog_col, cnt_col = (
-      col_map.get("category"),
-      col_map.get("program"),
-      col_map.get("count"),
-  )
-  if not prog_col or not cnt_col:
-    return 0
+  cat_col, prog_col = col_map.get("category"), col_map.get("program")
+  if not prog_col:
+    return pd.DataFrame()
   if target_categories and cat_col:
     cats_lower = [str(c).strip().lower() for c in target_categories]
     if any("turning point" in c for c in cats_lower):
@@ -562,15 +562,144 @@ def get_adult_occupancy_value(df_occ, prog_list, target_categories=None):
           df[cat_col].astype(str).str.strip().str.lower().isin(cats_lower)
       ]
   prog_lower = {str(p).strip().lower() for p in prog_list}
-  df_sub = df[
+  return df[
       df[prog_col].astype(str).str.strip().str.lower().isin(prog_lower)
   ].copy()
+
+
+def get_adult_occupancy_value(df_occ, prog_list, target_categories=None):
+  df_sub = _filter_occupancy_rows(df_occ, prog_list, target_categories)
   if df_sub.empty:
+    return 0
+  col_map = {str(c).lower().strip(): c for c in df_sub.columns}
+  cnt_col = col_map.get("count")
+  if not cnt_col:
     return 0
   clean_counts = (
       df_sub[cnt_col].astype(str).str.replace(",", "").str.strip()
   )
   return int(pd.to_numeric(clean_counts, errors="coerce").fillna(0).sum())
+
+
+def get_child_occupancy_value(df_occ, prog_list, target_categories=None):
+  df_sub = _filter_occupancy_rows(df_occ, prog_list, target_categories)
+  if df_sub.empty:
+    return 0
+  col_map = {str(c).lower().strip(): c for c in df_sub.columns}
+  child_col = (
+      col_map.get("latest children occupancy")
+      or col_map.get("average (child)")
+      or col_map.get("child count")
+      or col_map.get("children")
+  )
+  if not child_col:
+    return 0
+  clean_vals = (
+      df_sub[child_col].astype(str).str.replace(",", "").str.strip()
+  )
+  total = pd.to_numeric(clean_vals, errors="coerce").fillna(0).sum()
+  return round(float(total), 2)
+
+
+def count_new_child_enrollments(
+    df_children, fy_start, fy_end, prog_list, loc_label, fy_label
+):
+  if df_children.empty or not prog_list:
+    return 0, pd.DataFrame()
+  col_map = {str(c).lower().strip(): c for c in df_children.columns}
+  prog_col = next(
+      (
+          col_map[cand]
+          for cand in ["program enrolling_2091", "program enrolling", "program"]
+          if cand in col_map
+      ),
+      None,
+  )
+  created_col = next(
+      (
+          col_map[cand]
+          for cand in ["child profile creation date", "profile creation date", "creation date"]
+          if cand in col_map
+      ),
+      None,
+  )
+  if not prog_col or not created_col:
+    return 0, pd.DataFrame()
+
+  created_dates = pd.to_datetime(df_children[created_col], errors="coerce")
+  prog_set_lower = {str(p).strip().lower() for p in prog_list}
+  mask = (
+      (created_dates >= fy_start)
+      & (created_dates <= fy_end)
+      & df_children.apply(
+          lambda row: is_matching_program(
+              row, prog_col, prog_set_lower, col_map, allow_post_grad_fallback=False
+          ),
+          axis=1,
+      )
+  )
+  df_sub = df_children[mask].copy()
+  if df_sub.empty:
+    return 0, pd.DataFrame()
+
+  df_sub["Counted_Location"], df_sub["Counted_Fiscal_Year"] = loc_label, fy_label
+  return len(df_sub), df_sub
+
+
+def count_babies_born_in_cityteam(
+    df_children, fy_start, fy_end, prog_list, loc_label, fy_label
+):
+  if df_children.empty or not prog_list:
+    return 0, pd.DataFrame()
+  col_map = {str(c).lower().strip(): c for c in df_children.columns}
+  prog_col = next(
+      (
+          col_map[cand]
+          for cand in ["program enrolling_2091", "program enrolling", "program"]
+          if cand in col_map
+      ),
+      None,
+  )
+  born_col = next(
+      (
+          col_map[cand]
+          for cand in ["born in cityteam"]
+          if cand in col_map
+      ),
+      None,
+  )
+  dob_col = next(
+      (
+          col_map[cand]
+          for cand in ["child dob", "dob", "date of birth"]
+          if cand in col_map
+      ),
+      None,
+  )
+  if not prog_col or not born_col or not dob_col:
+    return 0, pd.DataFrame()
+
+  born_yes = df_children[born_col].astype(str).str.strip().str.lower() == "yes"
+  dob_dates = pd.to_datetime(df_children[dob_col], errors="coerce")
+  prog_set_lower = {str(p).strip().lower() for p in prog_list}
+
+  mask = (
+      born_yes
+      & (dob_dates >= fy_start)
+      & (dob_dates <= fy_end)
+      & df_children.apply(
+          lambda row: is_matching_program(
+              row, prog_col, prog_set_lower, col_map, allow_post_grad_fallback=True
+          ),
+          axis=1,
+      )
+  )
+  df_sub = df_children[mask].copy()
+  if df_sub.empty:
+    return 0, pd.DataFrame()
+
+  df_sub["Counted_Location"], df_sub["Counted_Fiscal_Year"] = loc_label, fy_label
+  return len(df_sub), df_sub
 
 
 def calculate_case_management_hours(
@@ -594,61 +723,69 @@ def calculate_case_management_hours(
   return int(round(total_occ * multiplier))
 
 
-def get_intern_program_value(row, col_map=None):
-  if col_map:
-    col_pg = next(
-        (
-            col_map[c]
-            for c in col_map
-            if "post graduate program association" in c
-        ),
-        None,
-    )
-    col_intern = next(
-        (col_map[c] for c in col_map if "intern program" in c), None
-    )
-    val_pg = (
-        str(row[col_pg]).strip()
-        if col_pg and col_pg in row and pd.notna(row[col_pg])
-        else ""
-    )
-    val_intern = (
-        str(row[col_intern]).strip()
-        if col_intern and col_intern in row and pd.notna(row[col_intern])
-        else ""
-    )
-  else:
-    post_grad = row.get(
-        "Post Graduate Program Association_6619"
-    ) or row.get("Post Graduate Program Association")
-    intern_prog = row.get("Intern Program_6619") or row.get("Intern Program")
-    val_pg = str(post_grad).strip() if pd.notna(post_grad) else ""
-    val_intern = str(intern_prog).strip() if pd.notna(intern_prog) else ""
-
+def get_post_grad_program_value(row, col_map=None):
   invalid_tokens = {"", "nan", "none", "nat", "<na>"}
-  pg_valid = val_pg if val_pg.lower() not in invalid_tokens else None
-  intern_valid = val_intern if val_intern.lower() not in invalid_tokens else None
-  return pg_valid if pg_valid else (intern_valid if intern_valid else "")
+  if col_map:
+    candidate_cols = []
+    for key in (
+        "parent post grad program",
+        "parent post graduate program",
+        "post graduate program association_6619",
+        "post graduate program association",
+        "intern program_6619",
+        "intern program",
+    ):
+      if key in col_map:
+        candidate_cols.append(col_map[key])
+    for c_lower, c_orig in col_map.items():
+      if any(
+          tok in c_lower
+          for tok in (
+              "parent post grad",
+              "parent post graduate",
+              "post graduate program",
+              "intern program",
+          )
+      ):
+        if c_orig not in candidate_cols:
+          candidate_cols.append(c_orig)
+    for col_name in candidate_cols:
+      if col_name in row and pd.notna(row[col_name]):
+        val = str(row[col_name]).strip()
+        if val.lower() not in invalid_tokens:
+          return val
+    return ""
+  else:
+    for col_name in (
+        "Parent Post Grad Program",
+        "Parent Post Graduate Program",
+        "Post Graduate Program Association_6619",
+        "Post Graduate Program Association",
+        "Intern Program_6619",
+        "Intern Program",
+    ):
+      raw_val = row.get(col_name)
+      if pd.notna(raw_val):
+        val = str(raw_val).strip()
+        if val.lower() not in invalid_tokens:
+          return val
+    return ""
 
 
 def is_matching_program(
-    row, prog_col, target_progs_lower, col_map, allow_intern_fallback=False
+    row, prog_col, target_progs_lower, col_map, allow_post_grad_fallback=False
 ):
   p_val = str(row[prog_col]).strip().lower() if pd.notna(row[prog_col]) else ""
   if p_val in target_progs_lower:
     return True
-  if allow_intern_fallback and (p_val in INTERN_PROGRAM_NAMES):
-    secondary_val = get_intern_program_value(row, col_map).lower()
+  if allow_post_grad_fallback and (p_val in INTERN_PROGRAM_NAMES):
+    secondary_val = get_post_grad_program_value(row, col_map).lower()
     if secondary_val in target_progs_lower:
       return True
   return False
 
 
 def matches_all_city_programs(row, loc_label, col_map):
-  """
-    Resolves intern programs via Post Graduate Program Association / Intern Program,
-    and assigns every record to its exact City/Gender column across all programs.
-    """
   prog_col = next(
       (
           col_map[c]
@@ -662,7 +799,7 @@ def matches_all_city_programs(row, loc_label, col_map):
 
   p_val = str(row[prog_col]).strip().lower()
   if p_val in INTERN_PROGRAM_NAMES:
-    resolved_prog = get_intern_program_value(row, col_map).strip().lower()
+    resolved_prog = get_post_grad_program_value(row, col_map).strip().lower()
     if resolved_prog:
       p_val = resolved_prog
 
@@ -765,7 +902,7 @@ def count_residential_enrollments(
   prog_set_lower = {str(p).strip().lower() for p in prog_list}
   mask = df_fy.apply(
       lambda row: is_matching_program(
-          row, prog_col, prog_set_lower, col_map, allow_intern_fallback=False
+          row, prog_col, prog_set_lower, col_map, allow_post_grad_fallback=False
       ),
       axis=1,
   )
@@ -773,7 +910,6 @@ def count_residential_enrollments(
   if df_res.empty:
     return 0, pd.DataFrame()
 
-  # Deduplicate strictly by [Record ID, Program Enrolling]
   dedup_cols = [c for c in [id_col, prog_col] if c and c in df_res.columns]
   if dedup_cols:
     df_res = (
@@ -901,7 +1037,7 @@ def count_native_graduations(
     valid_reasons,
     loc_label,
     fy_label,
-    allow_intern_fallback=False,
+    allow_post_grad_fallback=False,
 ):
   if df.empty or not prog_list:
     return 0, pd.DataFrame()
@@ -958,7 +1094,7 @@ def count_native_graduations(
               prog_col,
               prog_set_lower,
               col_map,
-              allow_intern_fallback=allow_intern_fallback,
+              allow_post_grad_fallback=allow_post_grad_fallback,
           ),
           axis=1,
       )
@@ -1053,7 +1189,6 @@ def count_native_tp_housed(
     val_o = str(row.get(h_old_col, "")).strip().lower() if h_old_col else ""
     if val_o in ["yes", "1", "true"]:
       return 1
-    # Count as housed if Date of Housing Check_5141 is populated (not null)
     if pd.notna(dt_housing_all.loc[idx]):
       return 1
     return 0
@@ -1066,7 +1201,7 @@ def count_native_tp_housed(
   tp_lower = {str(p).strip().lower() for p in tp_progs}
   mask = df_h.apply(
       lambda row: is_matching_program(
-          row, prog_col, tp_lower, col_map, allow_intern_fallback=True
+          row, prog_col, tp_lower, col_map, allow_post_grad_fallback=True
       ),
       axis=1,
   )
@@ -1074,7 +1209,6 @@ def count_native_tp_housed(
   if df_sub.empty:
     return 0, pd.DataFrame()
 
-  # Prioritize Date of Housing Check_5141, falling back to Exit Date_2100
   dt_housing = (
       pd.to_datetime(df_sub[housing_check_col], errors="coerce")
       if housing_check_col
@@ -1215,7 +1349,6 @@ def count_native_spiritual_metric(
   if df.empty:
     return 0, pd.DataFrame()
 
-  # Assign across all city programs (including Interns & Forward)
   mask = df.apply(
       lambda row: matches_all_city_programs(row, loc_label, col_map),
       axis=1,
@@ -1311,7 +1444,6 @@ def count_atwork_dates_from_raw(
     return 0, pd.DataFrame()
   col_map = {str(c).lower().strip(): c for c in df_sub_consolidated.columns}
 
-  # Assign across all city programs (including Interns & Forward)
   mask = df_sub_consolidated.apply(
       lambda row: matches_all_city_programs(row, loc_label, col_map),
       axis=1,
@@ -1369,7 +1501,6 @@ def count_atwork_dates_from_raw(
   return (total_events if event_based else len(df_valid)), df_valid
 
 
-# --- ALUMNI METRICS (STRICT RENEW ONLY) ---
 def compute_native_alumni_metrics(
     df_alumni_raw, target_fy_str, renew_progs, loc_label, fy_label
 ):
@@ -1427,7 +1558,7 @@ def compute_native_alumni_metrics(
   mask_renew_grads = (
       df.apply(
           lambda r: is_matching_program(
-              r, prog_col, renew_lower, col_map, allow_intern_fallback=False
+              r, prog_col, renew_lower, col_map, allow_post_grad_fallback=False
           ),
           axis=1,
       )
@@ -1649,13 +1780,14 @@ def create_separate_processed_spreadsheet(
         "counted_location"
     ), col_map_tab.get("counted_fiscal_year")
 
-    # Preserve multi-program enrollment rows for Row 5 and Rows 43-46 detail tabs
     if r_num in ["Row 5", "Row 43", "Row 44", "Row 45", "Row 46"]:
       dedup_tab_cols = [
           c
           for c in [id_col_tab, prog_col_tab, loc_col_tab, fy_col_tab]
           if c and c in df_processed.columns
       ]
+    elif r_num in ["Row 6", "Row 13"]:
+      dedup_tab_cols = []
     else:
       dedup_tab_cols = [
           c
@@ -1666,10 +1798,6 @@ def create_separate_processed_spreadsheet(
     if dedup_tab_cols:
       df_processed = df_processed.drop_duplicates(
           subset=dedup_tab_cols, keep="first"
-      )
-    elif id_col_tab:
-      df_processed = df_processed.drop_duplicates(
-          subset=[id_col_tab], keep="first"
       )
 
     if df_processed.empty:
@@ -1747,21 +1875,20 @@ def process_fiscal_year(fy_key, fy_info, gc, dfs, processed_kpi_records):
   weeks_to_date_fy27 = max((fy_end - fy_start).days / 7.0, 0.0)
 
   for loc_name, col_idx in COLUMN_INDICES.items():
-    renew_progs, tp_progs, fwd_intern_progs, connect_progs = (
+    renew_progs, tp_progs, fwd_post_grad_progs, connect_progs = (
         PROGRAM_MAP[loc_name]["renew"],
         PROGRAM_MAP[loc_name]["tp"],
-        PROGRAM_MAP[loc_name]["fwd_intern"],
+        PROGRAM_MAP[loc_name]["fwd_post_grad"],
         PROGRAM_MAP[loc_name].get("connect", []),
     )
     all_loc_progs, res_progs = (
-        renew_progs + tp_progs + fwd_intern_progs + connect_progs,
+        renew_progs + tp_progs + fwd_post_grad_progs + connect_progs,
         renew_progs + tp_progs,
     )
     df_res_raw_combined = pd.concat(
         [dfs["renew_raw"], dfs["tp_raw"]], ignore_index=True
     )
 
-    # ROWS 5-6: ENROLLMENTS (Filtered by Start Date_2090)
     val_r5, df_r5 = count_residential_enrollments(
         df_res_raw_combined, fy_start, fy_end, res_progs, loc_name, fy_key
     )
@@ -1774,53 +1901,24 @@ def process_fiscal_year(fy_key, fy_info, gc, dfs, processed_kpi_records):
           ignore_index=True,
       )
 
-    val_r6, col_map_res = 0, {
-        str(c).lower().strip(): c for c in df_res_raw_combined.columns
-    }
-    if "number of children" in col_map_res:
-      n_kids_col = col_map_res["number of children"]
-      d_col, p_col = next(
-          (
-              col_map_res[c]
-              for c in ["start date_2090", "start date"]
-              if c in col_map_res
-          ),
-          None,
-      ), next(
-          (
-              col_map_res[c]
-              for c in ["program enrolling_2091", "program enrolling"]
-              if c in col_map_res
-          ),
-          None,
+    if fy_key == "FY27":
+      val_r6, df_r6 = count_new_child_enrollments(
+          dfs.get("children_merged_raw", pd.DataFrame()),
+          fy_start,
+          fy_end,
+          res_progs,
+          loc_name,
+          fy_key,
       )
-      if d_col and p_col:
-        starts = pd.to_datetime(df_res_raw_combined[d_col], errors="coerce")
-        res_progs_lower = {str(p).strip().lower() for p in res_progs}
-        mask = df_res_raw_combined.apply(
-            lambda r: is_matching_program(
-                r, p_col, res_progs_lower, col_map_res
-            ),
-            axis=1,
+      cell_updates.append(
+          {"row": ROW_RES_NEW_CHILD_ENROLLMENTS, "col": col_idx, "val": val_r6}
+      )
+      if not df_r6.empty:
+        processed_kpi_records["Row 6"] = pd.concat(
+            [processed_kpi_records.get("Row 6", pd.DataFrame()), df_r6],
+            ignore_index=True,
         )
-        in_fy = df_res_raw_combined[
-            mask & (starts >= fy_start) & (starts <= fy_end)
-        ].copy()
-        val_r6 = int(in_fy[n_kids_col].sum()) if not in_fy.empty else 0
-        if not in_fy.empty:
-          in_fy["Counted_Location"], in_fy["Counted_Fiscal_Year"] = (
-              loc_name,
-              fy_key,
-          )
-          processed_kpi_records["Row 6"] = pd.concat(
-              [processed_kpi_records.get("Row 6", pd.DataFrame()), in_fy],
-              ignore_index=True,
-          )
-    cell_updates.append(
-        {"row": ROW_RES_NEW_CHILD_ENROLLMENTS, "col": col_idx, "val": val_r6}
-    )
 
-    # ROWS 7, 9, 11 (OCCUPANCY) & 14, 15, 16 (NIGHTS OF SHELTER)
     if fy_key == "FY26":
 
       def parse_existing_cell(r_num, c_num):
@@ -1837,7 +1935,7 @@ def process_fiscal_year(fy_key, fy_info, gc, dfs, processed_kpi_records):
       r7_manual = parse_existing_cell(ROW_RENEW_ADULT_AVG_OCCUPANCY, col_idx)
       r9_manual = parse_existing_cell(ROW_TP_ADULT_AVG_OCCUPANCY, col_idx)
       r11_manual = parse_existing_cell(
-          ROW_FWD_INTERN_ADULT_AVG_OCCUPANCY, col_idx
+          ROW_FWD_POST_GRAD_ADULT_AVG_OCCUPANCY, col_idx
       )
       cell_updates.extend([
           {
@@ -1851,7 +1949,7 @@ def process_fiscal_year(fy_key, fy_info, gc, dfs, processed_kpi_records):
               "val": int(round(r9_manual * 365)),
           },
           {
-              "row": ROW_FWD_INTERN_NIGHTS,
+              "row": ROW_FWD_POST_GRAD_NIGHTS,
               "col": col_idx,
               "val": int(round(r11_manual * 365)),
           },
@@ -1860,21 +1958,48 @@ def process_fiscal_year(fy_key, fy_info, gc, dfs, processed_kpi_records):
       val_r7 = get_adult_occupancy_value(
           dfs["occ"], renew_progs, target_categories=["Renew"]
       )
+      val_r8 = get_child_occupancy_value(
+          dfs["occ"], renew_progs, target_categories=["Renew"]
+      )
       val_r9 = get_adult_occupancy_value(
           dfs["occ"],
           tp_progs,
           target_categories=["Men Turning Point", "Women Turning Point"],
       )
+      val_r10 = get_child_occupancy_value(
+          dfs["occ"],
+          tp_progs,
+          target_categories=["Men Turning Point", "Women Turning Point"],
+      )
       val_r11 = get_adult_occupancy_value(
-          dfs["occ"], all_loc_progs, target_categories=["Forward", "Intern"]
+          dfs["occ"],
+          all_loc_progs,
+          target_categories=["Forward", "Post Grad", "Intern"],
+      )
+      val_r12 = get_child_occupancy_value(
+          dfs["occ"],
+          all_loc_progs,
+          target_categories=["Forward", "Post Grad", "Intern"],
+      )
+      log(
+          f"   [{loc_name} FY27 Occupancy] Renew: {val_r7} adult / {val_r8} child | "
+          f"TP: {val_r9} adult / {val_r10} child | "
+          f"Fwd/PostGrad: {val_r11} adult / {val_r12} child"
       )
       cell_updates.extend([
           {"row": ROW_RENEW_ADULT_AVG_OCCUPANCY, "col": col_idx, "val": val_r7},
+          {"row": ROW_RENEW_CHILD_AVG_OCCUPANCY, "col": col_idx, "val": val_r8},
           {"row": ROW_TP_ADULT_AVG_OCCUPANCY, "col": col_idx, "val": val_r9},
+          {"row": ROW_TP_CHILD_AVG_OCCUPANCY, "col": col_idx, "val": val_r10},
           {
-              "row": ROW_FWD_INTERN_ADULT_AVG_OCCUPANCY,
+              "row": ROW_FWD_POST_GRAD_ADULT_AVG_OCCUPANCY,
               "col": col_idx,
               "val": val_r11,
+          },
+          {
+              "row": ROW_FWD_POST_GRAD_CHILD_AVG_OCCUPANCY,
+              "col": col_idx,
+              "val": val_r12,
           },
           {
               "row": ROW_RENEW_ADULT_NIGHTS,
@@ -1887,13 +2012,29 @@ def process_fiscal_year(fy_key, fy_info, gc, dfs, processed_kpi_records):
               "val": int(round(val_r9 * 7 * weeks_to_date_fy27)),
           },
           {
-              "row": ROW_FWD_INTERN_NIGHTS,
+              "row": ROW_FWD_POST_GRAD_NIGHTS,
               "col": col_idx,
               "val": int(round(val_r11 * 7 * weeks_to_date_fy27)),
           },
       ])
 
-    # ROWS 21-23: GRADUATIONS & HOUSING
+    val_r13, df_r13 = count_babies_born_in_cityteam(
+        dfs.get("children_merged_raw", pd.DataFrame()),
+        fy_start,
+        fy_end,
+        all_loc_progs,
+        loc_name,
+        fy_key,
+    )
+    cell_updates.append(
+        {"row": ROW_BABIES_BORN_IN_CT, "col": col_idx, "val": val_r13}
+    )
+    if not df_r13.empty:
+      processed_kpi_records["Row 13"] = pd.concat(
+          [processed_kpi_records.get("Row 13", pd.DataFrame()), df_r13],
+          ignore_index=True,
+      )
+
     val_r21, df_r21 = count_native_graduations(
         dfs["renew_raw"],
         fy_start,
@@ -1902,7 +2043,7 @@ def process_fiscal_year(fy_key, fy_info, gc, dfs, processed_kpi_records):
         GRAD_REASONS,
         loc_name,
         fy_key,
-        allow_intern_fallback=False,
+        allow_post_grad_fallback=False,
     )
     cell_updates.append(
         {"row": ROW_RENEW_GRADUATIONS, "col": col_idx, "val": val_r21}
@@ -1921,7 +2062,7 @@ def process_fiscal_year(fy_key, fy_info, gc, dfs, processed_kpi_records):
         ["Graduation"],
         loc_name,
         fy_key,
-        allow_intern_fallback=False,
+        allow_post_grad_fallback=False,
     )
     cell_updates.append(
         {"row": ROW_TP_GRADUATIONS, "col": col_idx, "val": val_r22}
@@ -1944,7 +2085,6 @@ def process_fiscal_year(fy_key, fy_info, gc, dfs, processed_kpi_records):
           ignore_index=True,
       )
 
-    # ROWS 25-27: SPIRITUAL METRICS (All programs by City & Gender, including Interns)
     val_r25, df_r25 = count_native_spiritual_metric(
         dfs["reun_raw"],
         "Reunifications",
@@ -1998,7 +2138,6 @@ def process_fiscal_year(fy_key, fy_info, gc, dfs, processed_kpi_records):
           ignore_index=True,
       )
 
-    # ROWS 28-29: ALUMNI SOBRIETY & CASE MANAGEMENT HOURS
     alum_metrics_renew, df_alum = compute_native_alumni_metrics(
         dfs["alumni_raw"], target_grad_fy, renew_progs, loc_name, fy_key
     )
@@ -2038,7 +2177,6 @@ def process_fiscal_year(fy_key, fy_info, gc, dfs, processed_kpi_records):
         {"row": ROW_CASE_MANAGEMENT_HOURS, "col": col_idx, "val": val_r29}
     )
 
-    # ROWS 31-36: @WORK METRICS (All programs by City & Gender, including Interns)
     val_r31, df_r31 = count_atwork_dates_from_raw(
         dfs["atwork_raw"],
         "Date Job Acquired",
@@ -2166,7 +2304,6 @@ def process_fiscal_year(fy_key, fy_info, gc, dfs, processed_kpi_records):
           ignore_index=True,
       )
 
-    # ROWS 43-46: REASON FOR REACHING OUT PERCENTAGES (Based on Row 5 Start Date_2090 Cohort)
     reason_pcts, reason_detail_dfs = compute_reason_percentages(
         df_row5_cohort=df_r5,
         df_clients_all=dfs.get("clients_all_raw", pd.DataFrame()),
@@ -2326,9 +2463,15 @@ def run_marketing_processor():
   except Exception as e:
     log(f"⚠️ Warning loading occupancy data: {e}")
 
+  if df_occ.empty:
+    log("⚠️ Warning: 'Latest Occupancy' DataFrame is empty; occupancy rows will evaluate to 0.")
+  else:
+    log(f"   ✓ Loaded 'Latest Occupancy' with columns: {list(df_occ.columns)}")
+
   download_tasks = [
       ("renew", FILE_RENEW_NAME, input_folder_id),
       ("tp", FILE_TP_NAME, input_folder_id),
+      ("children_merged", FILE_CHILDREN_MERGED_NAME, input_folder_id),
       ("bap", FILE_BAPTISMS_NAME, input_folder_id),
       ("ment", FILE_MENTOR_NAME, input_folder_id),
       ("reun", FILE_REUNIF_NAME, input_folder_id),
@@ -2350,6 +2493,9 @@ def run_marketing_processor():
       ),
       "tp_raw": clean_df_columns(
           pd.read_excel(downloads["tp"][0], header=3).iloc[:, 1:]
+      ),
+      "children_merged_raw": parse_children_merged_file(
+          downloads["children_merged"][0]
       ),
       "bap_raw": clean_df_columns(
           pd.read_excel(downloads["bap"][0], header=3).iloc[:, 1:]

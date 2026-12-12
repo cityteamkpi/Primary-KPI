@@ -5,11 +5,8 @@ Includes complete zero-filling across all programs up to the current date.
 Dynamically pulls FY27 quarterly goals and capacity by city from Shared Drives.
 """
 
-import re
 import warnings
 import pandas as pd
-import numpy as np
-import gspread
 from auth_utils import get_services
 from drive_utils import (
     resolve_folder_id,
@@ -80,6 +77,9 @@ PROGRAM_GOAL_FILES = {
     "San Jose Youth Collective":   ("San Jose Women FY27 KPI Goals", "Youth Collective"),
 }
 
+CHILDREN_FILE_NAME = "Children in All Programs merged.xlsx"
+CHILDREN_LIVING_STATUSES = {"yes", "overnight visits"}
+
 
 def load_fy27_tp_kpi_goals(drive_service, gc, active_quarter):
     """
@@ -138,11 +138,72 @@ def get_intern_program_value(row):
     return intern_str
 
 
+def load_child_counts_by_parent(
+    drive_service,
+    children_folder_id,
+    program_col="Program Enrolling_2091",
+    name_col="Name_2057",
+    living_col="Living with parent at CT?",
+    match_program_fn=None,
+    header_row=1,
+):
+    """
+    Downloads 'Children in All Programs merged.xlsx' (header at row 2 -> header_row=1 in load_raw),
+    filters 'Living with parent at CT?' to 'Yes' or 'Overnight Visits', and counts
+    matching rows grouped by (normalized Program Enrolling_2091, Name_2057).
+    """
+    print(f"Downloading {CHILDREN_FILE_NAME} (header_row={header_row})...")
+    fh, _, _ = download_drive_file(drive_service, CHILDREN_FILE_NAME, children_folder_id)
+    df_children = load_raw(fh, header_row=header_row)
+
+    if df_children.empty:
+        return {}
+
+    resolved_living_col = living_col if living_col in df_children.columns else next(
+        (c for c in df_children.columns if "living with parent" in str(c).lower()), None
+    )
+    if resolved_living_col is None:
+        print("⚠️ Warning: 'Living with parent at CT?' column not found in children report; returning 0 child counts.")
+        return {}
+
+    living_norm = df_children[resolved_living_col].astype(str).str.strip().str.lower()
+    df_filtered = df_children[living_norm.isin(CHILDREN_LIVING_STATUSES)].copy()
+    if df_filtered.empty:
+        return {}
+
+    df_filtered["_prog_norm"] = df_filtered[program_col].astype(str).str.strip()
+    if match_program_fn:
+        df_filtered["_prog_norm"] = df_filtered["_prog_norm"].apply(match_program_fn)
+
+    df_filtered["_name_norm"] = df_filtered[name_col].astype(str).str.strip()
+    df_filtered = df_filtered[
+        df_filtered["_prog_norm"].notna()
+        & (df_filtered["_prog_norm"] != "")
+        & (df_filtered["_prog_norm"].str.lower() != "nan")
+        & df_filtered["_name_norm"].notna()
+        & (df_filtered["_name_norm"] != "")
+        & (df_filtered["_name_norm"].str.lower() != "nan")
+    ]
+
+    grouped = (
+        df_filtered.groupby(["_prog_norm", "_name_norm"])
+        .size()
+        .reset_index(name="child_row_count")
+    )
+
+    return {
+        (row["_prog_norm"].lower(), row["_name_norm"].lower()): int(row["child_row_count"])
+        for _, row in grouped.iterrows()
+    }
+
+
 def run_turning_point_processing(
     input_file="Turning Point Report.xlsx",
     output_file="Turning Point Report - Processed",
     input_folder_name=None,
-    output_folder_name=None
+    output_folder_name=None,
+    children_folder_name="Apricot Report Incoming",
+    children_header_row=1,
 ):
     print("🚀 Starting Turning Point Processing")
     RAW_DATA_HEADER_ROW = 3
@@ -171,8 +232,9 @@ def run_turning_point_processing(
         drive_service, gc, active_quarter
     )
 
-    input_folder_id  = resolve_folder_id(drive_service, input_folder_name, "Input")
-    output_folder_id = resolve_folder_id(drive_service, output_folder_name, "Output")
+    input_folder_id    = resolve_folder_id(drive_service, input_folder_name, "Input")
+    output_folder_id   = resolve_folder_id(drive_service, output_folder_name, "Output")
+    children_folder_id = resolve_folder_id(drive_service, children_folder_name, "Input")
 
     print(f"Downloading {input_file}...")
     fh, _, _ = download_drive_file(drive_service, input_file, input_folder_id)
@@ -192,6 +254,16 @@ def run_turning_point_processing(
         if pd.isna(val):
             return val
         return prog_lower_map.get(str(val).strip().lower(), str(val).strip())
+
+    child_counts_map = load_child_counts_by_parent(
+        drive_service=drive_service,
+        children_folder_id=children_folder_id,
+        program_col=COL_PROGRAM,
+        name_col=COL_NAME,
+        living_col="Living with parent at CT?",
+        match_program_fn=match_program,
+        header_row=children_header_row,
+    )
 
     df_base = df_raw.copy()
     df_base[COL_PROGRAM]    = df_base[COL_PROGRAM].replace("Chester Women's Turning Point", "Chester Women Turning Point")
@@ -298,7 +370,7 @@ def run_turning_point_processing(
             return 1
         return 0
 
-    def process_occupancy(df_base):
+    def process_occupancy(df_base, child_counts):
         df = df_base[df_base[COL_PROGRAM].isin(PROGRAMS_TO_INCLUDE)].copy()
         df["_no_exit"] = df[COL_EXIT_DATE].isna().astype(int)
         df = (df.sort_values(["_no_exit", COL_START_DATE], ascending=[False, False])
@@ -309,29 +381,12 @@ def run_turning_point_processing(
         df[constants.OCC_PRIOR_LABEL]   = df.apply(lambda r: was_active_on(r[COL_START_DATE], r[COL_EXIT_DATE], constants.OCC_PRIOR_DATE), axis=1)
         df[constants.OCC_CURRENT_LABEL] = df.apply(lambda r: was_active_on(r[COL_START_DATE], r[COL_EXIT_DATE], constants.OCC_CURRENT_DATE), axis=1)
 
-        COL_CHILD = "Name of Child_6313"
+        def get_child_row_count(row):
+            prog = str(row.get(COL_PROGRAM, "")).strip().lower()
+            name = str(row.get(COL_NAME, "")).strip().lower()
+            return child_counts.get((prog, name), 0)
 
-        if COL_CHILD in df.columns:
-            is_gv_tp_null = (df[COL_PROGRAM] == "GV Turning Point") & df["Name of Child_6313"].isna()
-            if is_gv_tp_null.any():
-                child_lookup = df_base[df_base[COL_PROGRAM] == "GV Turning Point"].dropna(subset=["Name of Child_6313"])
-                child_lookup = child_lookup.groupby(COL_RECORD_ID)["Name of Child_6313"].first()
-                df.loc[is_gv_tp_null, "Name of Child_6313"] = df.loc[is_gv_tp_null, COL_RECORD_ID].map(child_lookup)
-
-        WOMEN_PROGRAMS = [
-            "Chester Women Turning Point", "Oakland Women Turning Point",
-            "GV Turning Point", "Heritage Home", "San Jose Youth Collective"
-        ]
-        def count_kids_only(row):
-            if row[COL_PROGRAM] not in WOMEN_PROGRAMS:
-                return 0
-            val = row.get(COL_CHILD)
-            if pd.isna(val) or str(val).strip() == "":
-                return 0
-            parts = re.split(r'[,&]|\band\b', str(val).strip(), flags=re.IGNORECASE)
-            return len([p for p in parts if p.strip()])
-
-        df["Number of Children"] = df.apply(count_kids_only, axis=1)
+        df["Number of Children"] = df.apply(get_child_row_count, axis=1)
 
         df[constants.OCC_CURRENT_LABEL] = pd.to_numeric(df[constants.OCC_CURRENT_LABEL], errors="coerce").fillna(0).astype(int)
 
@@ -344,12 +399,12 @@ def run_turning_point_processing(
         cols = [
             COL_RECORD_ID, COL_NAME, COL_PROGRAM, COL_START_DATE, COL_EXIT_DATE,
             "City", constants.OCC_PRIOR_LABEL, constants.OCC_CURRENT_LABEL,
-            "Name of Child_6313", "Number of Children", "Capacity", "Goal"
+            "Number of Children", "Capacity", "Goal"
         ]
         df = df[[c for c in cols if c in df.columns]].copy()
         df[COL_START_DATE] = fmt_date(df, COL_START_DATE)
         df[COL_EXIT_DATE]  = fmt_date(df, COL_EXIT_DATE)
-        for col in [constants.OCC_PRIOR_LABEL, constants.OCC_CURRENT_LABEL, "Capacity", "Goal"]:
+        for col in [constants.OCC_PRIOR_LABEL, constants.OCC_CURRENT_LABEL, "Number of Children", "Capacity", "Goal"]:
             if col in df.columns:
                 df[col] = pd.to_numeric(df[col], errors="coerce")
         return df.reset_index(drop=True)
@@ -526,7 +581,7 @@ def run_turning_point_processing(
     df_grad = process_exited_category(df_base, reasons_list=["Graduation"])
 
     print("Processing Occupancy...")
-    df_occ = process_occupancy(df_base)
+    df_occ = process_occupancy(df_base, child_counts_map)
 
     print("Processing Housed...")
     df_housed = process_housed(df_raw)
@@ -596,5 +651,7 @@ if __name__ == "__main__":
     print("🚀 Starting Turning Point Processing")
     run_turning_point_processing(
         input_folder_name="Apricot Report Incoming",
-        output_folder_name="KPI Processed Data"
+        output_folder_name="KPI Processed Data",
+        children_folder_name="Apricot Report Incoming",
+        children_header_row=1,
     )
