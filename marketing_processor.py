@@ -647,6 +647,21 @@ def count_new_child_enrollments(
   if df_sub.empty:
     return 0, pd.DataFrame()
 
+  name_col = next(
+      (col_map[cand] for cand in ["name_2057", "name"] if cand in col_map),
+      None,
+  )
+  merge_col = next(
+      (col_map[cand] for cand in ["merge detail"] if cand in col_map),
+      None,
+  )
+  if name_col and merge_col:
+    df_sub["_dedup_name"] = df_sub[name_col].fillna("").astype(str).str.strip().str.lower()
+    df_sub["_dedup_merge"] = df_sub[merge_col].fillna("").astype(str).str.strip().str.lower()
+    df_sub = df_sub.drop_duplicates(
+        subset=["_dedup_name", "_dedup_merge"], keep="first"
+    ).drop(columns=["_dedup_name", "_dedup_merge"])
+
   df_sub["Counted_Location"], df_sub["Counted_Fiscal_Year"] = loc_label, fy_label
   return len(df_sub), df_sub
 
@@ -1793,7 +1808,30 @@ def create_separate_processed_spreadsheet(
           for c in [id_col_tab, prog_col_tab, loc_col_tab, fy_col_tab]
           if c and c in df_processed.columns
       ]
-    elif r_num in ["Row 6", "Row 13"]:
+    elif r_num == "Row 6":
+      name_col_tab = next(
+          (col_map_tab[cand] for cand in ["name_2057", "name"] if cand in col_map_tab),
+          None,
+      )
+      merge_col_tab = next(
+          (col_map_tab[cand] for cand in ["merge detail"] if cand in col_map_tab),
+          None,
+      )
+      if name_col_tab and merge_col_tab:
+        df_processed["_dedup_name"] = (
+            df_processed[name_col_tab].fillna("").astype(str).str.strip().str.lower()
+        )
+        df_processed["_dedup_merge"] = (
+            df_processed[merge_col_tab].fillna("").astype(str).str.strip().str.lower()
+        )
+        df_processed = df_processed.drop_duplicates(
+            subset=["_dedup_name", "_dedup_merge", loc_col_tab, fy_col_tab]
+            if (loc_col_tab and fy_col_tab)
+            else ["_dedup_name", "_dedup_merge"],
+            keep="first",
+        ).drop(columns=["_dedup_name", "_dedup_merge"])
+      dedup_tab_cols = []
+    elif r_num == "Row 13":
       dedup_tab_cols = []
     else:
       dedup_tab_cols = [
@@ -2030,22 +2068,23 @@ def process_fiscal_year(fy_key, fy_info, gc, dfs, processed_kpi_records):
           },
       ])
 
-    val_r13, df_r13 = count_babies_born_in_cityteam(
-        dfs.get("children_merged_raw", pd.DataFrame()),
-        fy_start,
-        fy_end,
-        all_loc_progs,
-        loc_name,
-        fy_key,
-    )
-    cell_updates.append(
-        {"row": ROW_BABIES_BORN_IN_CT, "col": col_idx, "val": val_r13}
-    )
-    if not df_r13.empty:
-      processed_kpi_records["Row 13"] = pd.concat(
-          [processed_kpi_records.get("Row 13", pd.DataFrame()), df_r13],
-          ignore_index=True,
+    if fy_key != "FY26":
+      val_r13, df_r13 = count_babies_born_in_cityteam(
+          dfs.get("children_merged_raw", pd.DataFrame()),
+          fy_start,
+          fy_end,
+          all_loc_progs,
+          loc_name,
+          fy_key,
       )
+      cell_updates.append(
+          {"row": ROW_BABIES_BORN_IN_CT, "col": col_idx, "val": val_r13}
+      )
+      if not df_r13.empty:
+        processed_kpi_records["Row 13"] = pd.concat(
+            [processed_kpi_records.get("Row 13", pd.DataFrame()), df_r13],
+            ignore_index=True,
+        )
 
     val_r21, df_r21 = count_native_graduations(
         dfs["renew_raw"],

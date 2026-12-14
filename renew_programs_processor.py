@@ -712,7 +712,7 @@ def run_renew_processing(
         df = df[df[COL_EXIT_DATE].notna()].copy()
         df = (
             df.sort_values([COL_EXIT_DATE, COL_START_DATE], ascending=[False, False], na_position="last")
-            .drop_duplicates(subset=[COL_RECORD_ID], keep="first")
+            .drop_duplicates(subset=[COL_RECORD_ID, COL_PROGRAM, COL_EXIT_DATE], keep="first")
             .copy()
         )
 
