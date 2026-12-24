@@ -63,6 +63,25 @@ def combine_columns_with_priority(df, col_new, col_old, target_col, win_start, w
     return df
 
 
+def _resolve_full_fy_windows():
+    """Returns (prior_year_window, two_years_ago_window) as (start_ts, end_ts) tuples."""
+    windows = getattr(constants, "ACTUALS_WINDOWS", {}) or {}
+
+    if "Prior Year Actuals" in windows:
+        prior_win = tuple(pd.Timestamp(d) for d in windows["Prior Year Actuals"])
+    else:
+        fy = int(getattr(constants, "fy_num", 2027))
+        prior_win = (pd.Timestamp(f"{fy - 2}-09-01"), pd.Timestamp(f"{fy - 1}-08-31"))
+
+    if "2 Years Ago Actuals" in windows:
+        two_yr_win = tuple(pd.Timestamp(d) for d in windows["2 Years Ago Actuals"])
+    else:
+        fy = int(getattr(constants, "fy_num", 2027))
+        two_yr_win = (pd.Timestamp(f"{fy - 3}-09-01"), pd.Timestamp(f"{fy - 2}-08-31"))
+
+    return prior_win, two_yr_win
+
+
 def run_atwork_processing(
     barriers_input_file="Renew Client Barriers at Entry.xlsx",
     atwork_input_file="All Programs @Work Fiscal Year Impacts.xlsx",
@@ -141,6 +160,10 @@ def run_atwork_processing(
     drive_service, gc, _ = get_services()
     constants.sync_constants()
 
+    prior_year_win, two_year_ago_win = _resolve_full_fy_windows()
+    print(f"📅 Prior Year Full Window:  {prior_year_win[0].strftime('%Y-%m-%d')} to {prior_year_win[1].strftime('%Y-%m-%d')}")
+    print(f"📅 2 Year Ago Full Window: {two_year_ago_win[0].strftime('%Y-%m-%d')} to {two_year_ago_win[1].strftime('%Y-%m-%d')}")
+
     input_folder_id  = resolve_folder_id(drive_service, input_folder_name, "Input")
     output_folder_id = resolve_folder_id(drive_service, output_folder_name, "Output")
 
@@ -168,13 +191,16 @@ def run_atwork_processing(
     # =========================================================================
     # 4. Processing Functions
     # =========================================================================
-    def process_barriers_cleaned(df_raw):
+    def process_barriers_cleaned(df_raw, win_start=None, win_end=None):
+        win_start = pd.Timestamp(win_start) if win_start is not None else pd.Timestamp(constants.CURRENT_FY_QX_START)
+        win_end   = pd.Timestamp(win_end) if win_end is not None else pd.Timestamp(constants.CURRENT_Q_END)
+
         df = df_raw.copy()
         df[COL_DATE] = pd.to_datetime(df[COL_DATE], errors="coerce")
         df = df[
             df[COL_DATE].notna() &
-            (df[COL_DATE] >= constants.CURRENT_FY_QX_START) &
-            (df[COL_DATE] <= constants.CURRENT_Q_END)
+            (df[COL_DATE] >= win_start) &
+            (df[COL_DATE] <= win_end)
         ]
         df = df.sort_values(COL_DATE, ascending=False).drop_duplicates(subset=[COL_ID], keep="first")
         df = df[df[COL_PROG].isin(VALID_PROGRAMS_NUM_DEN)].reset_index(drop=True)
@@ -182,14 +208,17 @@ def run_atwork_processing(
             df = df[df[COL_ASSESS].astype(str).str.strip() == "Yes"].reset_index(drop=True)
         return df
 
-    def process_barriers_numerator(df_raw):
+    def process_barriers_numerator(df_raw, win_start=None, win_end=None):
+        win_start = pd.Timestamp(win_start) if win_start is not None else pd.Timestamp(constants.CURRENT_FY_QX_START)
+        win_end   = pd.Timestamp(win_end) if win_end is not None else pd.Timestamp(constants.CURRENT_Q_END)
+
         df_src = df_raw.copy()
         if COL_DATE_ENTER in df_src.columns:
             df_src[COL_DATE_ENTER] = pd.to_datetime(df_src[COL_DATE_ENTER], errors="coerce")
             df_src = df_src[
                 df_src[COL_DATE_ENTER].notna() &
-                (df_src[COL_DATE_ENTER] >= constants.CURRENT_FY_QX_START) &
-                (df_src[COL_DATE_ENTER] <= constants.CURRENT_Q_END)
+                (df_src[COL_DATE_ENTER] >= win_start) &
+                (df_src[COL_DATE_ENTER] <= win_end)
             ]
 
         df_src = df_src[df_src[COL_PROG].isin(VALID_PROGRAMS_NUM_DEN)]
@@ -213,13 +242,13 @@ def run_atwork_processing(
 
         return df_num
 
-    def process_atwork_kpis(df_raw):
+    def process_atwork_kpis(df_raw, win_start=None, win_end=None):
+        win_start = pd.Timestamp(win_start) if win_start is not None else pd.Timestamp(constants.CURRENT_FY_QX_START)
+        win_end   = pd.Timestamp(win_end) if win_end is not None else pd.Timestamp(constants.CURRENT_Q_END)
+
         df = df_raw.copy()
 
         df["_INTERN_RESOLVED"] = df.apply(get_intern_program_value, axis=1)
-
-        win_start = constants.CURRENT_FY_QX_START
-        win_end   = constants.CURRENT_Q_END
 
         # Combine _7009 and _5590 into 'Date Job Acquired' with window validation
         df = combine_columns_with_priority(
@@ -262,7 +291,7 @@ def run_atwork_processing(
         # Vectorized eligibility with case-insensitive intern program matching
         prog_series   = df[COL_PROG].astype(str).str.strip()
         intern_series = df["_INTERN_RESOLVED"].astype(str).str.strip()
-        
+
         is_pgi        = prog_series.str.lower().isin(INTERN_PROGRAM_NAMES)
         program_eligible = (
             (~is_pgi & prog_series.isin(VALID_PROGRAMS_IMPACT)) |
@@ -286,7 +315,7 @@ def run_atwork_processing(
             if col in df.columns:
                 df[col] = df[col].where(
                     df[col].notna() & (df[col] >= win_start) & (df[col] <= win_end),
-                    other=pd.NaT
+                    other=pd.NaT,
                 )
 
         # Total IC = in-window IC date columns + count of filled Accomplishment 1-4 columns (no time window)
@@ -310,17 +339,39 @@ def run_atwork_processing(
 
         return df.reset_index(drop=True)
 
+    def format_barriers_cleaned_for_write(df_in):
+        df_out = df_in.copy()
+        if COL_DATE in df_out.columns:
+            df_out[COL_DATE] = pd.to_datetime(
+                df_out[COL_DATE], errors="coerce"
+            ).dt.strftime("%Y-%m-%d").fillna("")
+        return df_out
+
+    def format_barriers_numerator_for_write(df_in):
+        df_out = df_in.copy()
+        if COL_DATE_ENTER in df_out.columns:
+            df_out[COL_DATE_ENTER] = pd.to_datetime(
+                df_out[COL_DATE_ENTER], errors="coerce"
+            ).dt.strftime("%Y-%m-%d").fillna("")
+        return df_out
+
     # =========================================================================
     # 5. Execute Processing
     # =========================================================================
     print("Processing Barriers Cleaned...")
     df_bar_cleaned = process_barriers_cleaned(df_raw_barriers)
+    df_bar_cleaned_py = process_barriers_cleaned(df_raw_barriers, *prior_year_win)
+    df_bar_cleaned_2y = process_barriers_cleaned(df_raw_barriers, *two_year_ago_win)
 
     print("Processing Barriers Numerator...")
     df_num = process_barriers_numerator(df_raw_barriers)
+    df_num_py = process_barriers_numerator(df_raw_barriers, *prior_year_win)
+    df_num_2y = process_barriers_numerator(df_raw_barriers, *two_year_ago_win)
 
     print("Processing @Work KPIs...")
     df_atwork_proc = process_atwork_kpis(df_raw_atwork)
+    df_atwork_proc_py = process_atwork_kpis(df_raw_atwork, *prior_year_win)
+    df_atwork_proc_2y = process_atwork_kpis(df_raw_atwork, *two_year_ago_win)
 
     # =========================================================================
     # 6. Handle Output Spreadsheet
@@ -343,22 +394,19 @@ def run_atwork_processing(
     # 7. Export Tabs
     # =========================================================================
     write_tab(spreadsheet, "Barriers Raw Data", df_raw_barriers)
+    write_tab(spreadsheet, "Barriers Cleaned", format_barriers_cleaned_for_write(df_bar_cleaned))
+    write_tab(spreadsheet, "Barriers Numerator", format_barriers_numerator_for_write(df_num))
 
-    df_bar_cleaned_write = df_bar_cleaned.copy()
-    df_bar_cleaned_write[COL_DATE] = pd.to_datetime(
-        df_bar_cleaned_write[COL_DATE], errors="coerce"
-    ).dt.strftime("%Y-%m-%d").fillna("")
-    write_tab(spreadsheet, "Barriers Cleaned", df_bar_cleaned_write)
+    write_tab(spreadsheet, "Barriers Cleaned (Prior Year)", format_barriers_cleaned_for_write(df_bar_cleaned_py))
+    write_tab(spreadsheet, "Barriers Numerator (Prior Year)", format_barriers_numerator_for_write(df_num_py))
 
-    df_num_write = df_num.copy()
-    if COL_DATE_ENTER in df_num_write.columns:
-        df_num_write[COL_DATE_ENTER] = pd.to_datetime(
-            df_num_write[COL_DATE_ENTER], errors="coerce"
-        ).dt.strftime("%Y-%m-%d").fillna("")
-    write_tab(spreadsheet, "Barriers Numerator", df_num_write)
+    write_tab(spreadsheet, "Barriers Cleaned (2 Year Ago)", format_barriers_cleaned_for_write(df_bar_cleaned_2y))
+    write_tab(spreadsheet, "Barriers Numerator (2 Year Ago)", format_barriers_numerator_for_write(df_num_2y))
 
     write_tab(spreadsheet, "@Work Raw Data", df_raw_atwork)
     write_tab(spreadsheet, "@Work Processed", df_atwork_proc)
+    write_tab(spreadsheet, "@Work Processed (Prior Year)", df_atwork_proc_py)
+    write_tab(spreadsheet, "@Work Processed (2 Year Ago)", df_atwork_proc_2y)
 
     try:
         spreadsheet.del_worksheet(spreadsheet.worksheet("Sheet1"))

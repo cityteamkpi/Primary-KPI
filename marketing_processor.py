@@ -1,3 +1,4 @@
+import calendar
 import io
 import socket
 import sys
@@ -229,6 +230,137 @@ ALL_CITY_PROGRAMS_MAP = {
     "Chester Women": {
         "chester women turning point",
         "chester women's turning point",
+    },
+}
+
+# ============================================================
+#  FY27 CLIENTS & NIGHTS OF SHELTER MAPPINGS
+# ============================================================
+FY27_MONTH_COLS = [
+    ("SEP", "September", 2026, 9),
+    ("OCT", "October", 2026, 10),
+    ("NOV", "November", 2026, 11),
+    ("DEC", "December", 2026, 12),
+    ("JAN", "January", 2027, 1),
+    ("FEB", "February", 2027, 2),
+    ("MAR", "March", 2027, 3),
+    ("APR", "April", 2027, 4),
+    ("MAY", "May", 2027, 5),
+    ("JUN", "June", 2027, 6),
+    ("JUL", "July", 2027, 7),
+    ("AUG", "August", 2027, 8),
+]
+
+# Keyed by (CITY, DEPT, DESCRIPTION).
+# Skipped intentionally: Connect rows, Emergency Shelter, Babies, SF Forward, Grand Shelter.
+FY27_MONTHLY_OCC_RULES = {
+    ("San Jose", "Renew Men", "Recovery"): {
+        "categories": ["Renew"],
+        "programs": ["San Jose Men Renew"],
+        "metric": "adult",
+    },
+    ("San Jose", "TP Men", "Turning Point"): {
+        "categories": ["Men Turning Point"],
+        "programs": ["San Jose Men Turning Point"],
+        "metric": "adult",
+    },
+    ("San Jose", "HH-TP Women", "Women (Well Baby Initiative)"): {
+        "categories": ["Women Turning Point"],
+        "programs": ["Heritage Home"],
+        "metric": "adult",
+    },
+    ("San Jose", "GV-TP Women", "Womens Recovery"): {
+        "categories": ["Women Turning Point"],
+        "programs": ["GV Turning Point"],
+        "metric": "adult",
+    },
+    ("San Jose", "GV-TP Women", "Children"): {
+        "categories": ["Women Turning Point"],
+        "programs": ["GV Turning Point"],
+        "metric": "child",
+    },
+    ("San Jose", "GV-Renew Women", "Women"): {
+        "categories": ["Renew"],
+        "programs": ["GV Renew", "House of Grace"],
+        "metric": "adult",
+    },
+    ("San Jose", "GV-Renew Women", "Children"): {
+        "categories": ["Renew"],
+        "programs": ["GV Renew", "House of Grace"],
+        "metric": "child",
+    },
+    ("San Jose", "Y/C-Women", "Youth Collective"): {
+        "categories": ["Women Turning Point"],
+        "programs": ["San Jose Youth Collective"],
+        "metric": "adult",
+    },
+    ("CH", "Renew", "Recovery"): {
+        "categories": ["Renew"],
+        "programs": ["Chester Renew"],
+        "metric": "adult",
+    },
+    ("CH", "TP Men", "Transitional"): {
+        "categories": ["Men Turning Point"],
+        "programs": ["Chester Men Turning Point", "Chester Turning Point"],
+        "metric": "adult",
+    },
+    ("CH", "TP Women", "Single Women Home (adults)"): {
+        "categories": ["Women Turning Point"],
+        "programs": [
+            "Chester Women Turning Point",
+            "Chester Women's Turning Point",
+        ],
+        "metric": "adult",
+    },
+    ("OA", "Renew Men", "Recovery"): {
+        "categories": ["Renew"],
+        "programs": ["Oakland Renew"],
+        "metric": "adult",
+    },
+    ("OA", "T/P-Men", "Transitional"): {
+        "categories": ["Men Turning Point"],
+        "programs": ["Oakland Men Turning Point"],
+        "metric": "adult",
+    },
+    ("OA", "Forward Men", "Aftercare"): {
+        "categories": ["Forward"],
+        "programs": ["Oakland Forward Men", "Oakland Forwad Men"],
+        "metric": "adult",
+    },
+    ("OA", "Renew Men", "Post Graduate"): {
+        "categories": ["Post Grad"],
+        "programs": ["Oakland Renew"],
+        "metric": "adult",
+    },
+    ("OA", "Renew Men", "Interns-Renew"): {
+        "categories": ["Intern"],
+        "programs": ["Oakland Renew"],
+        "metric": "adult",
+    },
+    ("OA", "T/P Women (HofH)", "Children"): {
+        "categories": ["Women Turning Point"],
+        "programs": ["Oakland Women Turning Point"],
+        "metric": "child",
+    },
+    ("OA", "T/P Women (HofH)", "Women"): {
+        "categories": ["Women Turning Point"],
+        "programs": ["Oakland Women Turning Point"],
+        "metric": "adult",
+    },
+    ("PO", "TP - Women", "Transitional"): {
+        "categories": ["Women Turning Point"],
+        "programs": ["Portland Community of Hope"],
+        "metric": "adult",
+    },
+    ("PO", "Renew - Men", "Recovery"): {
+        "categories": ["Renew"],
+        "programs": ["Portland Renew"],
+        "metric": "adult",
+    },
+    ("PO", "Forward - Men", "Aftercare"): {
+        "categories": ["Forward"],
+        "programs": ["Portland Forward"],
+        "metric": "adult",
     },
 }
 
@@ -1729,6 +1861,126 @@ def compute_native_alumni_metrics(
 
 
 # ============================================================
+#  FY27 CLIENTS & NIGHTS OF SHELTER UPDATER
+# ============================================================
+
+
+def _get_days_in_month_to_date(year, month, ref_today):
+  m_start = pd.Timestamp(year=year, month=month, day=1)
+  if m_start > ref_today:
+    return None
+  if year == ref_today.year and month == ref_today.month:
+    return int(ref_today.day)
+  return int(calendar.monthrange(year, month)[1])
+
+
+def update_fy27_clients_and_nights_tabs(gc, df_occ_monthly):
+  if df_occ_monthly.empty:
+    log(
+        "⚠️ Warning: 'Occupancy Monthly Avg' is empty; skipping 'FY27 Clients'"
+        " and 'FY27 Nights of Shelter'."
+    )
+    return
+
+  df_m = clean_df_columns(df_occ_monthly.copy())
+  col_map = {str(c).lower().strip(): c for c in df_m.columns}
+  fy_col = col_map.get("fy")
+  month_col = col_map.get("month")
+  cat_col = col_map.get("category")
+  prog_col = col_map.get("program")
+  avg_col = col_map.get("average")
+  child_col = col_map.get("average (child)")
+
+  if not all([month_col, cat_col, prog_col, avg_col]):
+    log(
+        "⚠️ Warning: Missing expected columns in 'Occupancy Monthly Avg';"
+        " skipping 'FY27 Clients' and 'FY27 Nights of Shelter'."
+    )
+    return
+
+  if fy_col:
+    df_m = df_m[
+        df_m[fy_col].astype(str).str.strip().str.upper() == "FY27"
+    ].copy()
+
+  df_m["_m_lower"] = df_m[month_col].astype(str).str.strip().str.lower()
+  df_m["_c_lower"] = df_m[cat_col].astype(str).str.strip().str.lower()
+  df_m["_p_lower"] = df_m[prog_col].astype(str).str.strip().str.lower()
+
+  today = pd.Timestamp.now().normalize()
+  doc = gc.open_by_key(DESTINATION_SHEET_ID)
+
+  for tab_name, is_nights in [
+      ("FY27 Clients", False),
+      ("FY27 Nights of Shelter", True),
+  ]:
+    try:
+      ws = doc.worksheet(tab_name)
+    except gspread.WorksheetNotFound:
+      log(f"⚠️ Worksheet '{tab_name}' not found in destination sheet; skipping.")
+      continue
+
+    rows = ws.get_all_values()
+    if not rows:
+      continue
+
+    header_map = {str(h).strip().upper(): idx + 1 for idx, h in enumerate(rows[0])}
+    city_col_idx = header_map.get("CITY", 1) - 1
+    dept_col_idx = header_map.get("DEPT", 2) - 1
+    desc_col_idx = header_map.get("DESCRIPTION", 4) - 1
+
+    cell_updates = []
+    for r_idx, row_vals in enumerate(rows[1:], start=2):
+      city = str(row_vals[city_col_idx]).strip() if len(row_vals) > city_col_idx else ""
+      dept = str(row_vals[dept_col_idx]).strip() if len(row_vals) > dept_col_idx else ""
+      desc = str(row_vals[desc_col_idx]).strip() if len(row_vals) > desc_col_idx else ""
+
+      rule = FY27_MONTHLY_OCC_RULES.get((city, dept, desc))
+      if not rule:
+        continue
+
+      cats_lower = {c.strip().lower() for c in rule["categories"]}
+      progs_lower = {p.strip().lower() for p in rule["programs"]}
+      val_col = (
+          child_col
+          if (rule["metric"] == "child" and child_col)
+          else avg_col
+      )
+
+      for col_abbr, month_name, yr, mo in FY27_MONTH_COLS:
+        col_num = header_map.get(col_abbr)
+        if not col_num:
+          continue
+        days = _get_days_in_month_to_date(yr, mo, today)
+        if days is None:
+          continue
+
+        sub = df_m[
+            (df_m["_m_lower"] == month_name.lower())
+            & (df_m["_c_lower"].isin(cats_lower))
+            & (df_m["_p_lower"].isin(progs_lower))
+        ]
+        clean_vals = sub[val_col].astype(str).str.replace(",", "").str.strip()
+        avg_val = round(
+            float(pd.to_numeric(clean_vals, errors="coerce").fillna(0).sum()),
+            2,
+        )
+
+        out_val = int(round(avg_val * days)) if is_nights else avg_val
+        cell_updates.append({
+            "range": gspread.utils.rowcol_to_a1(r_idx, col_num),
+            "values": [[out_val]],
+        })
+
+    if cell_updates:
+      ws.batch_update(cell_updates, value_input_option="USER_ENTERED")
+      log(
+          f"✅ Updated {len(cell_updates)} cells on '{tab_name}'"
+          f" (through {today.strftime('%Y-%m-%d')})."
+      )
+
+
+# ============================================================
 #  NATIVE GOOGLE SPREADSHEET WRITER
 # ============================================================
 
@@ -2189,7 +2441,8 @@ def process_fiscal_year(fy_key, fy_info, gc, dfs, processed_kpi_records):
           ignore_index=True,
       )
 
-    sobriety_grad_fy = "FY25" if fy_key == "FY27" else target_grad_fy
+    fy_num = int(fy_key.replace("FY", ""))
+    sobriety_grad_fy = f"FY{fy_num - 2}" if fy_key == "FY27" else target_grad_fy
     alum_metrics_sobriety, df_alum_sobriety = compute_native_alumni_metrics(
         dfs["alumni_raw"], sobriety_grad_fy, renew_progs, loc_name, fy_key
     )
@@ -2459,7 +2712,12 @@ def run_marketing_processor():
   except Exception:
     target_output_folder_id = input_folder_id
 
-  df_occ, df_occ_yearly, df_ment_occ = pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
+  df_occ, df_occ_yearly, df_occ_monthly, df_ment_occ = (
+      pd.DataFrame(),
+      pd.DataFrame(),
+      pd.DataFrame(),
+      pd.DataFrame(),
+  )
   try:
     kpi_folder_res = find_file_id(
         main_drive_service,
@@ -2504,6 +2762,12 @@ def run_marketing_processor():
         except Exception:
           pass
         try:
+          df_occ_monthly = clean_df_columns(
+              pd.DataFrame(occ_ss.worksheet("Occupancy Monthly Avg").get_all_records())
+          )
+        except Exception:
+          pass
+        try:
           df_ment_occ = clean_df_columns(
               pd.DataFrame(
                   occ_ss.worksheet("Latest Mentorship").get_all_records()
@@ -2526,6 +2790,10 @@ def run_marketing_processor():
           df_occ_yearly = clean_df_columns(
               pd.read_excel(xls, sheet_name="Occupancy Yearly Avg")
           )
+        if "Occupancy Monthly Avg" in xls.sheet_names:
+          df_occ_monthly = clean_df_columns(
+              pd.read_excel(xls, sheet_name="Occupancy Monthly Avg")
+          )
         if "Latest Mentorship" in xls.sheet_names:
           df_ment_occ = clean_df_columns(
               pd.read_excel(xls, sheet_name="Latest Mentorship")
@@ -2537,6 +2805,11 @@ def run_marketing_processor():
     log("⚠️ Warning: 'Occupancy Yearly Avg' DataFrame is empty; FY27 occupancy rows will evaluate to 0.")
   else:
     log(f"   ✓ Loaded 'Occupancy Yearly Avg' with columns: {list(df_occ_yearly.columns)}")
+
+  if df_occ_monthly.empty:
+    log("⚠️ Warning: 'Occupancy Monthly Avg' DataFrame is empty; FY27 Clients / Nights tabs will be skipped.")
+  else:
+    log(f"   ✓ Loaded 'Occupancy Monthly Avg' with columns: {list(df_occ_monthly.columns)}")
 
   download_tasks = [
       ("renew", FILE_RENEW_NAME, input_folder_id),
@@ -2558,6 +2831,7 @@ def run_marketing_processor():
   dfs = {
       "occ": df_occ,
       "occ_yearly": df_occ_yearly,
+      "occ_monthly": df_occ_monthly,
       "ment_occ": df_ment_occ,
       "renew_raw": clean_df_columns(
           pd.read_excel(downloads["renew"][0], header=3).iloc[:, 1:]
@@ -2589,6 +2863,8 @@ def run_marketing_processor():
   processed_kpi_records = {}
   for fy_key, fy_info in FY_CONFIGS.items():
     process_fiscal_year(fy_key, fy_info, gc, dfs, processed_kpi_records)
+
+  update_fy27_clients_and_nights_tabs(gc, dfs["occ_monthly"])
 
   create_separate_processed_spreadsheet(
       main_drive_service, gc, target_output_folder_id, processed_kpi_records

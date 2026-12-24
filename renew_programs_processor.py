@@ -3,10 +3,12 @@
 Renew Programs Processing Pipeline
 Processes Graduates, Occupancy, Retention, Reasons for Exit, and ECM Clients tabs.
 Includes Weekly (FY26+), Monthly, and Quarterly Average tabs for Graduates.
-Dynamically pulls FY27 quarterly goals/capacity by city and annual graduate projections from Shared Drives.
+Also exports 'Current Spiritual Mentorship' combining Renew and Turning Point clients.
+Dynamically pulls quarterly goals/capacity by city and annual graduate projections from Shared Drives.
 """
 
 import re
+import time
 import warnings
 import pandas as pd
 import numpy as np
@@ -21,6 +23,7 @@ from drive_utils import (
     write_tab,
     parse_numeric_cell,
     load_program_goal_metrics,
+    get_cumulative_quarter_metric,
 )
 import constants
 
@@ -44,20 +47,65 @@ RENEW_PROGRAM_CATEGORY = {
 
 RENEW_PROGRAMS = list(RENEW_PROGRAM_CATEGORY.keys())
 
+# Turning Point Program -> Category mapping (including report variants)
+TP_PROGRAM_CATEGORY = {
+    "Chester Men Turning Point": "Men Turning Point",
+    "Oakland Men Turning Point": "Men Turning Point",
+    "San Jose Men Turning Point": "Men Turning Point",
+    "Portland Men Turning Point": "Men Turning Point",
+    "Chester Women Turning Point": "Women Turning Point",
+    "Chester Women Turning Point Number of Children": "Women Turning Point",
+    "Chester Women's Turning Point": "Women Turning Point",
+    "GV Turning Point": "Women Turning Point",
+    "GV Turning Point Number of Children": "Women Turning Point",
+    "Heritage Home": "Women Turning Point",
+    "Heritage Home Number of Children": "Women Turning Point",
+    "Oakland Women Turning Point": "Women Turning Point",
+    "Oakland Women Turning Point Number of Children": "Women Turning Point",
+    "Portland Community of Hope": "Women Turning Point",
+    "Portland Community of Hope Number of Children": "Women Turning Point",
+    "San Jose Youth Collective": "Women Turning Point",
+    "San Jose Youth Collective Number of Children": "Women Turning Point",
+    "Chester Turning Point": "Turning Point",
+}
+
+TP_CANONICAL_MAP = {
+    "chester men turning point": "Chester Men Turning Point",
+    "oakland men turning point": "Oakland Men Turning Point",
+    "san jose men turning point": "San Jose Men Turning Point",
+    "portland men turning point": "Portland Men Turning Point",
+    "chester women turning point": "Chester Women Turning Point",
+    "chester women turning point number of children": "Chester Women Turning Point",
+    "chester women's turning point": "Chester Women Turning Point",
+    "gv turning point": "GV Turning Point",
+    "gv turning point number of children": "GV Turning Point",
+    "heritage home": "Heritage Home",
+    "heritage home number of children": "Heritage Home",
+    "oakland women turning point": "Oakland Women Turning Point",
+    "oakland women turning point number of children": "Oakland Women Turning Point",
+    "portland community of hope": "Portland Community of Hope",
+    "portland community of hope number of children": "Portland Community of Hope",
+    "san jose youth collective": "San Jose Youth Collective",
+    "san jose youth collective number of children": "San Jose Youth Collective",
+    "chester turning point": "Chester Turning Point",
+}
+
 # 6-month programs get +100% (2.0x Capacity); remaining Renew programs are 1-year (+33% -> 1.33x Capacity)
 RENEW_SIX_MONTH_PROGRAMS = {
     "Portland Renew",
     "GV Renew",
 }
 
-# Mapping of Program Enrolling -> (City KPI Goal Filename, Worksheet Tab Name)
-PROGRAM_GOAL_FILES = {
-    "Chester Renew":      ("Chester FY27 KPI Goals",        "Men Renew"),
-    "Oakland Renew":      ("Oakland FY27 KPI Goals",        "Men Renew"),
-    "Portland Renew":     ("Portland FY27 KPI Goals",       "Men Renew"),
-    "San Jose Men Renew": ("San Jose Men FY27 KPI Goals",   "Men Renew"),
-    "GV Renew":           ("San Jose Women FY27 KPI Goals", "GV Renew"),
-}
+
+def get_program_goal_files(fy_label):
+    """Mapping of Program Enrolling -> (City KPI Goal Filename, Worksheet Tab Name) for active FY."""
+    return {
+        "Chester Renew":      (f"Chester {fy_label} KPI Goals",        "Men Renew"),
+        "Oakland Renew":      (f"Oakland {fy_label} KPI Goals",        "Men Renew"),
+        "Portland Renew":     (f"Portland {fy_label} KPI Goals",       "Men Renew"),
+        "San Jose Men Renew": (f"San Jose Men {fy_label} KPI Goals",   "Men Renew"),
+        "GV Renew":           (f"San Jose Women {fy_label} KPI Goals", "GV Renew"),
+    }
 
 
 def is_graduation_reason(val):
@@ -68,9 +116,73 @@ def is_graduation_reason(val):
     return any(x in v for x in ["graduation", "completer", "completion", "internship ended"])
 
 
-def load_fy27_kpi_goals(drive_service, gc, active_quarter):
+def get_fy_bounds(fy_label):
+    """Returns (start_ts, end_ts) for a FY label like 'FY27' (Sept 1 - Aug 31)."""
+    match = re.search(r"(\d{2,4})$", str(fy_label or "").strip())
+    if not match:
+        raise ValueError(f"Could not parse fiscal year from '{fy_label}'.")
+    raw_yr = int(match.group(1))
+    fy_year = 2000 + raw_yr if raw_yr < 100 else raw_yr
+    start_ts = pd.Timestamp(f"{fy_year - 1}-09-01")
+    end_ts = pd.Timestamp(f"{fy_year}-08-31")
+    return start_ts, end_ts
+
+
+def _open_sheet_with_retry(gc, file_id, max_retries=4):
+    delay = 2.0
+    for attempt in range(max_retries):
+        try:
+            return gc.open_by_key(file_id)
+        except gspread.exceptions.APIError as e:
+            if "429" in str(e) and attempt < max_retries - 1:
+                time.sleep(delay)
+                delay *= 2
+                continue
+            raise
+
+
+def _load_goal_rows_cache(drive_service, gc, active_fy):
     """
-    Reads each city's FY27 KPI Goals sheet using shared drive_utils helpers:
+    Opens each KPI Goals workbook and reads each needed tab once,
+    returning {(file_name, tab_name): rows}.
+    """
+    goal_files = get_program_goal_files(active_fy)
+    goals_folder_id = resolve_folder_path(
+        drive_service,
+        ["CityTeam Impact Data", "CityTeam KPIs", active_fy, "Program Goals"],
+    )
+
+    opened_workbooks = {}
+    tab_rows_cache = {}
+
+    for _, (file_name, tab_name) in goal_files.items():
+        cache_key = (file_name, tab_name)
+        if cache_key in tab_rows_cache:
+            continue
+
+        if file_name not in opened_workbooks:
+            file_info = find_file_id(drive_service, file_name, goals_folder_id)
+            if not file_info:
+                raise FileNotFoundError(f"Could not find goal file '{file_name}' in Program Goals folder.")
+            opened_workbooks[file_name] = _open_sheet_with_retry(gc, file_info["id"])
+            time.sleep(1.2)
+
+        ss = opened_workbooks[file_name]
+        try:
+            ws = ss.worksheet(tab_name)
+        except gspread.WorksheetNotFound:
+            ws = ss.get_worksheet(0)
+
+        rows = ws.get_all_values()
+        time.sleep(1.2)
+        tab_rows_cache[cache_key] = rows
+
+    return tab_rows_cache
+
+
+def load_fy27_kpi_goals(drive_service, gc, active_quarter, active_fy):
+    """
+    Reads each city's KPI Goals sheet for active_fy using shared drive_utils helpers:
       - Capacity: active quarter point value
       - Occupancy: active quarter point value
       - Graduates: cumulative sum from Q1 through active_quarter
@@ -78,9 +190,10 @@ def load_fy27_kpi_goals(drive_service, gc, active_quarter):
     metrics = load_program_goal_metrics(
         drive_service=drive_service,
         gc=gc,
-        program_goal_files=PROGRAM_GOAL_FILES,
+        program_goal_files=get_program_goal_files(active_fy),
         active_quarter=active_quarter,
-        fy_prefix="FY27",
+        fy_prefix=active_fy,
+        folder_path=["CityTeam Impact Data", "CityTeam KPIs", active_fy, "Program Goals"],
         metric_specs={
             "capacity":  {"patterns": r"^capacity$",  "mode": "point",      "default": np.nan},
             "occupancy": {"patterns": r"^occupancy$", "mode": "point",      "default": np.nan},
@@ -90,11 +203,62 @@ def load_fy27_kpi_goals(drive_service, gc, active_quarter):
     return metrics["capacity"], metrics["occupancy"], metrics["graduates"]
 
 
-def load_graduate_projections(drive_service, gc):
+def load_quarterly_and_annual_graduate_goals(drive_service, gc, active_fy, tab_rows_cache=None):
     """
-    Reads annual graduate projections from:
+    Reads cached KPI Goals rows once per (file_name, tab_name) and computes:
+      - quarterly_map: {program: {"Q1": ..., "Q2": ..., "Q3": ..., "Q4": ...}}
+      - annual_map:    {program: Q4 cumulative/annual goal}
+    """
+    if tab_rows_cache is None:
+        tab_rows_cache = _load_goal_rows_cache(drive_service, gc, active_fy)
+
+    goal_files = get_program_goal_files(active_fy)
+    quarterly_map = {}
+    annual_map = {}
+
+    for program, cache_key in goal_files.items():
+        rows = tab_rows_cache[cache_key]
+        q_cum = {
+            q: get_cumulative_quarter_metric(
+                rows,
+                row_label_patterns=r"^graduates",
+                active_quarter=q,
+                fy_prefix=active_fy,
+                default=0,
+            )
+            for q in ("Q1", "Q2", "Q3", "Q4")
+        }
+
+        q_vals = {
+            "Q1": q_cum["Q1"],
+            "Q2": q_cum["Q2"] - q_cum["Q1"],
+            "Q3": q_cum["Q3"] - q_cum["Q2"],
+            "Q4": q_cum["Q4"] - q_cum["Q3"],
+        }
+        quarterly_map[program] = q_vals
+        annual_map[program] = q_cum["Q4"]
+
+    return quarterly_map, annual_map
+
+
+def load_graduate_projections(drive_service, gc, active_quarter=None):
+    """
+    Reads next-quarter graduate projections from:
       CityTeam Impact Data -> Apricot Report Incoming -> Fiscal Year Renew Graduate Projections
+
+    Expected headers: Program (col A), Q2 Projection, Q3 Projection, Q4 Projection.
+    Maps Q1 -> Q2, Q2 -> Q3, Q3 -> Q4; returns empty/NaN for Q4 (not needed).
     """
+    next_quarter_map = {
+        "Q1": "Q2",
+        "Q2": "Q3",
+        "Q3": "Q4",
+    }
+    q_norm = str(active_quarter or "").strip().upper()
+    target_q = next_quarter_map.get(q_norm)
+    if not target_q:
+        return {}
+
     proj_folder_id = resolve_folder_path(
         drive_service,
         ["CityTeam Impact Data", "Apricot Report Incoming"]
@@ -104,18 +268,36 @@ def load_graduate_projections(drive_service, gc):
     if not file_info:
         raise FileNotFoundError(f"Could not find '{proj_file_name}' in Apricot Report Incoming folder.")
 
-    ss = gc.open_by_key(file_info["id"])
+    ss = _open_sheet_with_retry(gc, file_info["id"])
     try:
         ws = ss.worksheet("Sheet1")
     except gspread.WorksheetNotFound:
         ws = ss.get_worksheet(0)
 
     rows = ws.get_all_values()
+    if not rows:
+        return {}
+
+    headers = [str(h).strip().lower() for h in rows[0]]
+    quarter_col_idx = {}
+    for q in ("Q2", "Q3", "Q4"):
+        candidates = (f"{q.lower()} projection", q.lower())
+        for idx, h in enumerate(headers):
+            if h in candidates:
+                quarter_col_idx[q] = idx
+                break
+
+    if target_q not in quarter_col_idx:
+        return {}
+
+    col_idx = quarter_col_idx[target_q]
     projections_map = {}
     for row in rows[1:]:
-        if len(row) >= 2 and str(row[0]).strip():
-            prog_name = str(row[0]).strip()
-            projections_map[prog_name] = parse_numeric_cell(row[1], default=np.nan)
+        if not row or not str(row[0]).strip():
+            continue
+        prog_name = str(row[0]).strip()
+        raw_val = row[col_idx] if col_idx < len(row) else ""
+        projections_map[prog_name] = parse_numeric_cell(raw_val, default=np.nan)
 
     return projections_map
 
@@ -201,16 +383,28 @@ def run_renew_processing(
 
     q_start_ts     = pd.Timestamp(constants.CURRENT_Q_START)
     q_end_ts       = pd.Timestamp(constants.CURRENT_Q_END)
+    active_fy      = constants.FY_LABEL
     active_quarter = constants.get_fiscal_quarter(q_start_ts)
     cohort_start   = q_start_ts - pd.DateOffset(months=1)
     far_future     = pd.Timestamp("2099-12-31")
 
-    print(f"📅 Active Reporting Quarter: {constants.get_fiscal_year(q_start_ts)} {active_quarter}")
+    fy_start_ts, _ = get_fy_bounds(active_fy)
+    prior_fy_num = int(re.search(r"(\d{2,4})$", active_fy).group(1)) - 1
+    prior_fy_label = f"FY{prior_fy_num:02d}" if prior_fy_num < 100 else f"FY{prior_fy_num}"
+    prior_fy_start, prior_fy_end = get_fy_bounds(prior_fy_label)
+
+    print(f"📅 Active Reporting Quarter: {active_fy} {active_quarter}")
 
     PROGRAM_CAPACITY, OCCUPANCY_GOAL, PROGRAM_GOALS = load_fy27_kpi_goals(
-        drive_service, gc, active_quarter
+        drive_service, gc, active_quarter, active_fy
     )
-    PROGRAM_PROJECTIONS = load_graduate_projections(drive_service, gc)
+    tab_rows_cache = _load_goal_rows_cache(drive_service, gc, active_fy)
+    PROGRAM_QUARTERLY_GOALS, PROGRAM_ANNUAL_GOALS = load_quarterly_and_annual_graduate_goals(
+        drive_service, gc, active_fy, tab_rows_cache=tab_rows_cache
+    )
+    PROGRAM_PROJECTIONS = load_graduate_projections(
+        drive_service, gc, active_quarter=active_quarter
+    )
 
     input_folder_id  = resolve_folder_id(drive_service, input_folder_name, "Input")
     output_folder_id = resolve_folder_id(drive_service, output_folder_name, "Output")
@@ -234,18 +428,36 @@ def run_renew_processing(
         if col not in df_raw.columns:
             df_raw[col] = np.nan
 
-    df_base = df_raw.copy()
-    df_base[COL_START_DATE] = pd.to_datetime(df_base[COL_START_DATE], errors="coerce")
-    df_base[COL_EXIT_DATE]  = pd.to_datetime(df_base[COL_EXIT_DATE],  errors="coerce")
-    df_base[COL_PROGRAM]    = df_base[COL_PROGRAM].replace({
+    df_all_prep = df_raw.copy()
+    df_all_prep[COL_START_DATE] = pd.to_datetime(df_all_prep[COL_START_DATE], errors="coerce")
+    df_all_prep[COL_EXIT_DATE]  = pd.to_datetime(df_all_prep[COL_EXIT_DATE],  errors="coerce")
+    df_all_prep[COL_PROGRAM]    = df_all_prep[COL_PROGRAM].replace({
         "House of Grace": "GV Renew",
         "San Jose Women Renew": "GV Renew",
     })
-    df_base = df_base[df_base[COL_PROGRAM].isin(RENEW_PROGRAMS)].reset_index(drop=True)
+
+    df_base = df_all_prep[df_all_prep[COL_PROGRAM].isin(RENEW_PROGRAMS)].reset_index(drop=True)
+
+    def normalize_tp_program(program_name):
+        if pd.isna(program_name):
+            return None
+        s = str(program_name).strip()
+        key = re.sub(r"\s+number of children$", "", s.lower()).strip()
+        if key in TP_CANONICAL_MAP:
+            return TP_CANONICAL_MAP[key]
+        if s in TP_PROGRAM_CATEGORY:
+            return s.replace("Chester Women's Turning Point", "Chester Women Turning Point")
+        return None
+
+    df_tp_base = df_all_prep.copy()
+    df_tp_base["_TP_PROG"] = df_tp_base[COL_PROGRAM].apply(normalize_tp_program)
+    df_tp_base = df_tp_base[df_tp_base["_TP_PROG"].notna()].copy()
+    df_tp_base[COL_PROGRAM] = df_tp_base["_TP_PROG"]
+    df_tp_base = df_tp_base.drop(columns=["_TP_PROG"]).reset_index(drop=True)
 
     def assign_city_custom(program_name):
         prog_str = str(program_name).strip().lower()
-        if any(x in prog_str for x in ["san jose women", "sj wp", "house of grace", "gv renew", "heritage home", "san jose youth"]):
+        if any(x in prog_str for x in ["san jose women", "sj wp", "house of grace", "gv renew", "gv turning point", "heritage home", "san jose youth"]):
             return "San Jose Women"
         if "san jose men" in prog_str or "sj men" in prog_str:
             return "San Jose Men"
@@ -511,8 +723,14 @@ def run_renew_processing(
         df["Month"]           = pd.to_datetime(df[COL_EXIT_DATE], errors="coerce").dt.strftime("%Y-%m-01").fillna("")
         df["Days in Program"] = calc_days_in_program(df)
 
-        df["Current FY Q Goal"]       = df[COL_PROGRAM].map(PROGRAM_GOALS)
-        df["Current FY Projection"] = df[COL_PROGRAM].map(PROGRAM_PROJECTIONS)
+        df["Q1 goal"] = df[COL_PROGRAM].map(lambda p: PROGRAM_QUARTERLY_GOALS.get(p, {}).get("Q1", 0))
+        df["Q2 goal"] = df[COL_PROGRAM].map(lambda p: PROGRAM_QUARTERLY_GOALS.get(p, {}).get("Q2", 0))
+        df["Q3 goal"] = df[COL_PROGRAM].map(lambda p: PROGRAM_QUARTERLY_GOALS.get(p, {}).get("Q3", 0))
+        df["Q4 goal"] = df[COL_PROGRAM].map(lambda p: PROGRAM_QUARTERLY_GOALS.get(p, {}).get("Q4", 0))
+
+        df["Current FY Q Goal"]     = df[COL_PROGRAM].map(PROGRAM_GOALS)
+        df["Current FY Goal"]       = df[COL_PROGRAM].map(PROGRAM_ANNUAL_GOALS)
+        df["Next FY Q Projection"]  = df[COL_PROGRAM].map(PROGRAM_PROJECTIONS)
         df["Capacity"]              = df[COL_PROGRAM].map(PROGRAM_CAPACITY)
         df["Theoretical Maximum"]   = df.apply(calc_theoretical_max, axis=1)
 
@@ -522,7 +740,8 @@ def run_renew_processing(
         cols = [
             COL_RECORD_ID, COL_NAME, COL_PROGRAM, COL_START_DATE, COL_EXIT_DATE, "Days in Program", COL_EXIT_REASON,
             "City", "Year", "Quarter", "Year Q", "Month",
-            "Current FY Q Goal", "Current FY Projection", "Capacity", "Theoretical Maximum"
+            "Q1 goal", "Q2 goal", "Q3 goal", "Q4 goal",
+            "Current FY Q Goal", "Current FY Goal", "Next FY Q Projection", "Capacity", "Theoretical Maximum"
         ] + list(constants.ACTUALS_WINDOWS.keys())
 
         df = df[[c for c in cols if c in df.columns]].copy()
@@ -539,8 +758,8 @@ def run_renew_processing(
             return 1
         return 0
 
-    def process_occupancy(df_base):
-        df = df_base.copy()
+    def process_occupancy(df_source, include_tp=False):
+        df = df_source.copy()
         df["_no_exit"] = df[COL_EXIT_DATE].isna().astype(int)
         df = (df.sort_values(["_no_exit", COL_START_DATE], ascending=[False, False])
                 .drop_duplicates(subset=[COL_RECORD_ID], keep="first")
@@ -561,8 +780,14 @@ def run_renew_processing(
 
         df["Number of Children"] = df.apply(count_kids_only, axis=1)
 
-        df["Capacity"]           = df[COL_PROGRAM].map(PROGRAM_CAPACITY)
-        df["Goal"]               = df[COL_PROGRAM].map(OCCUPANCY_GOAL)
+        if include_tp:
+            df["Program Type"] = np.where(df[COL_PROGRAM].isin(RENEW_PROGRAMS), "Renew", "Turning Point")
+            df["Capacity"]           = df[COL_PROGRAM].map(PROGRAM_CAPACITY)
+            df["Goal"]               = df[COL_PROGRAM].map(OCCUPANCY_GOAL)
+        else:
+            df["Capacity"]           = df[COL_PROGRAM].map(PROGRAM_CAPACITY)
+            df["Goal"]               = df[COL_PROGRAM].map(OCCUPANCY_GOAL)
+
         df["Prior FY Occupancy"] = np.nan
 
         df["Days in Program"]    = calc_days_in_program(df)
@@ -573,8 +798,9 @@ def run_renew_processing(
         df["SM on or before Mod2?"] = df.apply(calc_sm_on_or_before_mod2, axis=1)
         df["AA Sponsor"]            = df.apply(calc_aa_sponsor, axis=1)
 
+        extra_cols = ["Program Type"] if include_tp else []
         target_cols = [
-            COL_RECORD_ID, COL_NAME, COL_PROGRAM, COL_START_DATE, COL_EXIT_DATE, "Days in Program",
+            COL_RECORD_ID, COL_NAME, COL_PROGRAM, *extra_cols, COL_START_DATE, COL_EXIT_DATE, "Days in Program",
             "Days(Time Window)", "City", constants.OCC_PRIOR_LABEL, constants.OCC_CURRENT_LABEL,
             COL_CHILD, "Number of Children", COL_SJ_CASE_MGR, "Current Module",
             COL_SM_START_DATE, "Spiritual Mentor", "SM on or before Mod2?", "AA Sponsor", COL_ENGAGEMENT
@@ -658,6 +884,30 @@ def run_renew_processing(
         )
         df["Still in Program(31days)/Graduated(Last Q)"] = still_or_grad_31_q3.astype(int)
 
+        # Whole prior fiscal year cohort (anchored to prior_fy_start .. prior_fy_end)
+        in_prior_fy_cohort = (
+            (df[COL_START_DATE] >= prior_fy_start) &
+            (df[COL_START_DATE] <= prior_fy_end)
+        )
+        df["Prior FY Cohort"] = in_prior_fy_cohort.astype(int)
+
+        reached_31_prior_fy = (
+            in_prior_fy_cohort &
+            (day_31_date >= prior_fy_start) &
+            (day_31_date <= prior_fy_end) &
+            (exit_date_filled >= day_31_date)
+        )
+        df["Achieved 31 days (Prior FY)"] = reached_31_prior_fy.astype(int)
+
+        tenure_at_prior_fy_end = (prior_fy_end - df[COL_START_DATE]).dt.days
+        active_at_prior_fy_end = exit_date_filled > prior_fy_end
+        still_or_grad_31_prior_fy = (
+            reached_31_prior_fy &
+            (tenure_at_prior_fy_end >= 31) &
+            (active_at_prior_fy_end | is_graduated)
+        )
+        df["Still in Program(31days)/Graduated(Prior FY)"] = still_or_grad_31_prior_fy.astype(int)
+
         in_current_q_cohort = (
             (df[COL_START_DATE] >= cohort_start) &
             (df[COL_START_DATE] <= q_end_ts)
@@ -695,7 +945,8 @@ def run_renew_processing(
             "Entered Since Prior FY", "Exit After 30 Days", "Exit Before 30 Days",
             "Graduated", "Still in Program",
             "Still in Program(31days)/Graduated", "Achieved 31 days",
-            "Still in Program(31days)/Graduated(Last Q)", "Achieved 31 days (Last Q)"
+            "Still in Program(31days)/Graduated(Last Q)", "Achieved 31 days (Last Q)",
+            "Prior FY Cohort", "Achieved 31 days (Prior FY)", "Still in Program(31days)/Graduated(Prior FY)"
         ]
         df = df[[c for c in cols if c in df.columns]].copy()
 
@@ -793,7 +1044,11 @@ def run_renew_processing(
     df_grad = process_graduates(df_base)
 
     print("Processing Occupancy...")
-    df_occ = process_occupancy(df_base)
+    df_occ = process_occupancy(df_base, include_tp=False)
+
+    print("Processing Current Spiritual Mentorship...")
+    df_occ_all = pd.concat([df_base, df_tp_base], ignore_index=True)
+    df_occ_all = process_occupancy(df_occ_all, include_tp=True)
 
     print("Processing Retention...")
     df_ret = process_retention(df_base)
@@ -806,7 +1061,7 @@ def run_renew_processing(
 
     processed_file = find_file_id(drive_service, output_file, output_folder_id, "application/vnd.google-apps.spreadsheet")
     if processed_file:
-        spreadsheet = gc.open_by_key(processed_file['id'])
+        spreadsheet = _open_sheet_with_retry(gc, processed_file['id'])
         print(f"📄 Opened existing: '{output_file}'")
     else:
         file_metadata = {
@@ -815,15 +1070,16 @@ def run_renew_processing(
             'parents': [output_folder_id]
         }
         new_sheet = drive_service.files().create(body=file_metadata, supportsAllDrives=True).execute()
-        spreadsheet = gc.open_by_key(new_sheet['id'])
+        spreadsheet = _open_sheet_with_retry(gc, new_sheet['id'])
         print(f"📄 Created new: '{output_file}'")
 
-    write_tab(spreadsheet, "Raw Data",         df_raw)
-    write_tab(spreadsheet, "Renew Graduates",  df_grad)
-    write_tab(spreadsheet, "Occupancy",        df_occ)
-    write_tab(spreadsheet, "Retention",        df_ret)
-    write_tab(spreadsheet, "Reasons for Exit", df_exit_reasons)
-    write_tab(spreadsheet, "ECM Clients",      df_ecm)
+    write_tab(spreadsheet, "Raw Data",                     df_raw)
+    write_tab(spreadsheet, "Renew Graduates",              df_grad)
+    write_tab(spreadsheet, "Occupancy",                    df_occ)
+    write_tab(spreadsheet, "Current Spiritual Mentorship", df_occ_all)
+    write_tab(spreadsheet, "Retention",                    df_ret)
+    write_tab(spreadsheet, "Reasons for Exit",             df_exit_reasons)
+    write_tab(spreadsheet, "ECM Clients",                  df_ecm)
 
     print("\nComputing Renew Graduates Averages...")
     write_averages_tab(

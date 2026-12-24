@@ -54,6 +54,25 @@ COL_EXIT_REASON    = "Primary Reason for Exit_2102"
 COL_CHILD          = "Name of Child_6313"
 COL_SJ_CASE_MGR    = "San Jose Men Case Managers_4668"
 
+COL_SJ_WOMEN_CASE_MGR         = "SJ Women Case Managers_4669"
+COL_OAKLAND_CASE_MGR          = "Oakland Case Managers_4671"
+COL_OAKLAND_WOMEN_CASE_MGR    = "Oakland Women Case Managers_6877"
+COL_CHESTER_RENEW_CASE_MGR    = "Chester Renew Case Managers_4673"
+COL_PORTLAND_COH_CASE_MGR     = "Portland Community of Hope Case Managers_6346"
+COL_PORTLAND_RENEW_CASE_MGR   = "Portland Renew Case Managers_4672"
+COL_PORTLAND_YC_CASE_MGR      = "Portland YC Case Managers_4675"
+
+OCCUPANCY_CASE_MGR_COLS = [
+    COL_SJ_CASE_MGR,
+    COL_SJ_WOMEN_CASE_MGR,
+    COL_OAKLAND_CASE_MGR,
+    COL_OAKLAND_WOMEN_CASE_MGR,
+    COL_CHESTER_RENEW_CASE_MGR,
+    COL_PORTLAND_COH_CASE_MGR,
+    COL_PORTLAND_RENEW_CASE_MGR,
+    COL_PORTLAND_YC_CASE_MGR,
+]
+
 COL_CHECKIN_DATE   = "Checkin Date_6583"
 COL_HOW_CHECKED    = "How Checked_6584"
 COL_ENGAGEMENT     = "Status of Member Engagement_6386"
@@ -160,13 +179,6 @@ ALUM_GRAD_REASONS = ["Graduation", "Completer", "Completion of Program"]
 # Shared Helper Functions
 # =============================================================================
 def load_fy27_kpi_goals(drive_service, gc, active_quarter):
-    """
-    Reads each city's FY27 KPI Goals sheet using shared drive_utils helpers:
-      - Capacity: active quarter point value
-      - Occupancy: active quarter point value (non-cumulative)
-      - Graduates: cumulative sum Q1..active_quarter
-      - Successfully Housed: cumulative sum Q1..active_quarter from row named 'Successfully Housed'
-    """
     metrics = load_program_goal_metrics(
         drive_service=drive_service,
         gc=gc,
@@ -184,10 +196,6 @@ def load_fy27_kpi_goals(drive_service, gc, active_quarter):
 
 
 def load_graduate_projections(drive_service, gc):
-    """
-    Reads annual graduate projections from:
-      CityTeam Impact Data -> Apricot Report Incoming -> Fiscal Year Renew Graduate Projections
-    """
     proj_folder_id = resolve_folder_path(
         drive_service,
         ["CityTeam Impact Data", "Apricot Report Incoming"]
@@ -617,12 +625,20 @@ def process_renew_occupancy(df_base, capacity_map, occ_goal_map):
     df["SM on or before Mod2?"] = df.apply(calc_sm_on_or_before_mod2, axis=1)
     df["AA Sponsor"]            = df.apply(calc_aa_sponsor, axis=1)
 
-    target_cols = [
-        COL_RECORD_ID, COL_NAME, COL_PROGRAM, COL_START_DATE, COL_EXIT_DATE, "Days in Program",
-        "Days(Time Window)", "City", constants.OCC_PRIOR_LABEL, constants.OCC_CURRENT_LABEL,
-        COL_CHILD, "Number of Children", COL_SJ_CASE_MGR, "Current Module",
-        COL_SM_START_DATE, "Spiritual Mentor", "SM on or before Mod2?", "AA Sponsor", COL_ENGAGEMENT
-    ] + ALL_MODULE_DATE_COLS + ["Capacity", "Goal", "Prior FY Occupancy"]
+    target_cols = (
+        [
+            COL_RECORD_ID, COL_NAME, COL_PROGRAM, COL_START_DATE, COL_EXIT_DATE, "Days in Program",
+            "Days(Time Window)", "City", constants.OCC_PRIOR_LABEL, constants.OCC_CURRENT_LABEL,
+            COL_CHILD, "Number of Children",
+        ]
+        + OCCUPANCY_CASE_MGR_COLS
+        + [
+            "Current Module", COL_SM_START_DATE, "Spiritual Mentor", "SM on or before Mod2?",
+            "AA Sponsor", COL_ENGAGEMENT,
+        ]
+        + ALL_MODULE_DATE_COLS
+        + ["Capacity", "Goal", "Prior FY Occupancy"]
+    )
 
     df = df[[c for c in target_cols if c in df.columns]].copy()
 
@@ -1063,14 +1079,14 @@ def run_ops_processing(
     input_folder_name = "Apricot Report Incoming",
     output_folder_path = ["CityTeam Impact Data", "Program Ops", "Program Ops Processed Data"],
 ):
-    print("🚀 Starting Operations Processing (ops_processor)...")
+    print("Starting Operations Processing (ops_processor)...")
 
     drive_service, gc, _ = get_services()
     constants.sync_constants()
 
     q_start_ts     = pd.Timestamp(constants.CURRENT_Q_START)
     active_quarter = constants.get_fiscal_quarter(q_start_ts)
-    print(f"📅 Active Reporting Quarter: {constants.get_fiscal_year(q_start_ts)} {active_quarter}")
+    print(f"Active Reporting Quarter: {constants.get_fiscal_year(q_start_ts)} {active_quarter}")
 
     capacity_map, occ_goal_map, grad_goal_map, housed_goal_map = load_fy27_kpi_goals(
         drive_service, gc, active_quarter
@@ -1103,10 +1119,14 @@ def run_ops_processing(
     df_mod_clean = df_mod_raw.drop(columns=dup_cols)
     df_renew_merged = df_renew_raw.merge(df_mod_clean, on=COL_RECORD_ID, how="left")
 
-    for col in ALL_MODULE_DATE_COLS + [
-        COL_CHECKIN_DATE, COL_HOW_CHECKED, COL_ENGAGEMENT, COL_SM_START_DATE,
-        "Acquired Spiritual Mentor_5136", "Acquired Sponsor_5137"
-    ]:
+    for col in (
+        ALL_MODULE_DATE_COLS
+        + OCCUPANCY_CASE_MGR_COLS
+        + [
+            COL_CHECKIN_DATE, COL_HOW_CHECKED, COL_ENGAGEMENT, COL_SM_START_DATE,
+            "Acquired Spiritual Mentor_5136", "Acquired Sponsor_5137"
+        ]
+    ):
         if col not in df_renew_merged.columns:
             df_renew_merged[col] = np.nan
 
@@ -1157,7 +1177,7 @@ def run_ops_processing(
     processed_file = find_file_id(drive_service, output_file, output_folder_id, "application/vnd.google-apps.spreadsheet")
     if processed_file:
         spreadsheet = gc.open_by_key(processed_file["id"])
-        print(f"📄 Opened existing spreadsheet: '{output_file}'")
+        print(f"Opened existing spreadsheet: '{output_file}'")
     else:
         file_metadata = {
             "name": output_file,
@@ -1166,7 +1186,7 @@ def run_ops_processing(
         }
         new_sheet = drive_service.files().create(body=file_metadata, supportsAllDrives=True).execute()
         spreadsheet = gc.open_by_key(new_sheet["id"])
-        print(f"📄 Created new spreadsheet: '{output_file}'")
+        print(f"Created new spreadsheet: '{output_file}'")
 
     tabs_to_write = [
         ("Renew graduates weekly average",     df_renew_grad_wkavg),
@@ -1189,7 +1209,7 @@ def run_ops_processing(
     except Exception:
         pass
 
-    print(f"\n🎉 Operations Processing Complete! View sheet at: {spreadsheet.url}")
+    print(f"\nOperations Processing Complete! View sheet at: {spreadsheet.url}")
     return spreadsheet.url
 
 
