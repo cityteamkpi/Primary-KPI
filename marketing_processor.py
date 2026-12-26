@@ -4,9 +4,9 @@ import socket
 import sys
 import time
 import warnings
-from auth_utils import get_services
+from auth_utils import build_drive_service, get_services
 from concurrent.futures import ThreadPoolExecutor
-from drive_utils import download_drive_file, find_file_id, resolve_folder_id
+from drive_utils import download_drive_file, find_file_id, get_cached_download, resolve_folder_id
 import gspread
 import numpy as np
 import pandas as pd
@@ -2142,9 +2142,14 @@ def create_separate_processed_spreadsheet(
 
 def thread_safe_download(task):
   key, fname, folder_id = task
+  cached = get_cached_download(fname, folder_id)
+  if cached is not None:
+    log(f"   (cache hit) Reusing downloaded '{fname}'")
+    fh, file_id, _ = cached
+    return key, fh, file_id
   for attempt in range(1, 4):
     try:
-      drive_service, _, _ = get_services()
+      drive_service = build_drive_service()
       fh, file_id, _ = download_drive_file(drive_service, fname, folder_id)
       return key, fh, file_id
     except Exception as e:

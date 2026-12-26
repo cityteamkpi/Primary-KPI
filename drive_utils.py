@@ -2,12 +2,45 @@ import io
 import math
 import random
 import re
+import threading
 import time
 import numpy as np
 import pandas as pd
 import gspread
 from gspread.exceptions import APIError
 from googleapiclient.http import MediaIoBaseDownload
+
+# Request-scoped, thread-safe caches to avoid redundant Drive/Sheets API calls
+# across processors within a single `task=all` invocation.
+_CACHE_LOCK = threading.Lock()
+_FOLDER_ID_CACHE = {}
+_FOLDER_PATH_CACHE = {}
+_FILE_ID_CACHE = {}
+_DOWNLOAD_CACHE = {}
+_OPENED_WORKBOOKS_CACHE = {}
+_GOAL_GRID_CACHE = {}
+
+
+def reset_drive_cache():
+    """Clears all request-scoped Drive/Sheets caches."""
+    with _CACHE_LOCK:
+        _FOLDER_ID_CACHE.clear()
+        _FOLDER_PATH_CACHE.clear()
+        _FILE_ID_CACHE.clear()
+        _DOWNLOAD_CACHE.clear()
+        _OPENED_WORKBOOKS_CACHE.clear()
+        _GOAL_GRID_CACHE.clear()
+
+
+def get_cached_download(filename, folder_id=None):
+    """Returns (BytesIO, parent_id, file_id) if previously downloaded in this request, else None."""
+    key = (folder_id, filename)
+    with _CACHE_LOCK:
+        cached = _DOWNLOAD_CACHE.get(key)
+    if cached is None:
+        return None
+    raw_bytes, parent_id, file_id = cached
+    return io.BytesIO(raw_bytes), parent_id, file_id
 
 
 def call_with_retry(fn, max_retries=6, base_delay=1.5, label="Sheets API"):
@@ -27,7 +60,11 @@ def call_with_retry(fn, max_retries=6, base_delay=1.5, label="Sheets API"):
 
 
 def find_folder_id(drive_service, folder_name):
-    """Finds a folder ID by name across My Drive and Shared Drives."""
+    """Finds a folder ID by name across My Drive and Shared Drives (cached per request)."""
+    with _CACHE_LOCK:
+        if folder_name in _FOLDER_ID_CACHE:
+            return _FOLDER_ID_CACHE[folder_name]
+
     safe_name = folder_name.replace("'", "\\'")
     query = f"name = '{safe_name}' and mimeType = 'application/vnd.google-apps.folder' and trashed = false"
     results = drive_service.files().list(
@@ -38,7 +75,11 @@ def find_folder_id(drive_service, folder_name):
         corpora="allDrives",
     ).execute()
     items = results.get("files", [])
-    return items[0]["id"] if items else None
+    folder_id = items[0]["id"] if items else None
+    if folder_id:
+        with _CACHE_LOCK:
+            _FOLDER_ID_CACHE[folder_name] = folder_id
+    return folder_id
 
 
 def resolve_folder_id(drive_service, folder_name, folder_label="Folder"):
@@ -52,7 +93,12 @@ def resolve_folder_id(drive_service, folder_name, folder_label="Folder"):
 
 
 def resolve_folder_path(drive_service, path_parts):
-    """Traverses a folder path in Google Drive / Shared Drives and returns the target folder ID."""
+    """Traverses a folder path in Google Drive / Shared Drives and returns the target folder ID (cached per request)."""
+    cache_key = tuple(path_parts)
+    with _CACHE_LOCK:
+        if cache_key in _FOLDER_PATH_CACHE:
+            return _FOLDER_PATH_CACHE[cache_key]
+
     parent_id = None
     for part in path_parts:
         safe_name = part.replace("'", "\\'")
@@ -68,13 +114,23 @@ def resolve_folder_path(drive_service, path_parts):
         ).execute()
         files = res.get("files", [])
         if not files:
-            return resolve_folder_id(drive_service, path_parts[-1], path_parts[-1])
+            resolved = resolve_folder_id(drive_service, path_parts[-1], path_parts[-1])
+            with _CACHE_LOCK:
+                _FOLDER_PATH_CACHE[cache_key] = resolved
+            return resolved
         parent_id = files[0]["id"]
+    with _CACHE_LOCK:
+        _FOLDER_PATH_CACHE[cache_key] = parent_id
     return parent_id
 
 
 def find_file_id(drive_service, filename, folder_id=None, mime_type=None):
-    """Searches for a file by name and optional parent/MIME type across Shared Drives."""
+    """Searches for a file by name and optional parent/MIME type across Shared Drives (cached per request)."""
+    cache_key = (filename, folder_id, mime_type)
+    with _CACHE_LOCK:
+        if cache_key in _FILE_ID_CACHE:
+            return _FILE_ID_CACHE[cache_key]
+
     safe_name = filename.replace("'", "\\'")
     query = "trashed = false"
     if folder_id:
@@ -94,6 +150,8 @@ def find_file_id(drive_service, filename, folder_id=None, mime_type=None):
 
     items = results.get("files", [])
     if items:
+        with _CACHE_LOCK:
+            _FILE_ID_CACHE[cache_key] = items[0]
         return items[0]
 
     base_name = filename.rsplit(".", 1)[0] if "." in filename else filename
@@ -113,11 +171,19 @@ def find_file_id(drive_service, filename, folder_id=None, mime_type=None):
         return None
     if len(items) > 1:
         print(f"Warning: Found {len(items)} files matching '{filename}'. Using the first one.")
+    with _CACHE_LOCK:
+        _FILE_ID_CACHE[cache_key] = items[0]
     return items[0]
 
 
-def download_drive_file(drive_service, filename, folder_id=None):
-    """Downloads a file (or exports a Google Sheet to XLSX) into a BytesIO stream."""
+def download_drive_file(drive_service, filename, folder_id=None, use_cache=True):
+    """Downloads a file (or exports a Google Sheet to XLSX) into a BytesIO stream (cached per request)."""
+    if use_cache:
+        cached = get_cached_download(filename, folder_id)
+        if cached is not None:
+            print(f"   (cache hit) Reusing downloaded '{filename}'")
+            return cached
+
     target = find_file_id(drive_service, filename, folder_id)
     if not target:
         raise FileNotFoundError(f"No file found with name: {filename}")
@@ -158,8 +224,11 @@ def download_drive_file(drive_service, filename, folder_id=None):
                 print(f"\n⚠️ Download timeout/error: {e}. Retrying in {wait_time}s...")
                 time.sleep(wait_time)
 
-    fh.seek(0)
-    return fh, parent_id, file_id
+    raw_bytes = fh.getvalue()
+    if use_cache:
+        with _CACHE_LOCK:
+            _DOWNLOAD_CACHE[(folder_id, filename)] = (raw_bytes, parent_id, file_id)
+    return io.BytesIO(raw_bytes), parent_id, file_id
 
 
 def parse_numeric_cell(val, default=np.nan):
@@ -247,36 +316,52 @@ def load_program_goal_grids(
     program_goal_files,
     fy_prefix="FY27",
     folder_path=None,
-    open_sleep=1.0,
-    read_sleep=0.4,
+    open_sleep=0.3,
+    read_sleep=0.2,
 ):
     """
-    Opens each unique KPI Goal workbook/worksheet ONCE with 429 retries and returns:
+    Opens each unique KPI Goal workbook/worksheet ONCE per request (shared across
+    processors) with 429 retries and returns:
       - grids_by_program: {program: rows_2d}
       - unique_tabs_count: int
     """
     if folder_path is None:
         folder_path = ["CityTeam Impact Data", "CityTeam KPIs", fy_prefix, "Program Goals"]
 
-    goals_folder_id = resolve_folder_path(drive_service, folder_path)
-    opened_workbooks = {}
-    grid_cache = {}
+    folder_key = tuple(folder_path)
+    goals_folder_id = None
+    unique_tabs = set()
     grids_by_program = {}
 
     for program, (file_name, tab_name) in program_goal_files.items():
-        cache_key = (file_name, tab_name)
-        if cache_key not in grid_cache:
-            if file_name not in opened_workbooks:
-                file_info = find_file_id(drive_service, file_name, goals_folder_id)
-                if not file_info:
-                    raise FileNotFoundError(f"Could not find goal file '{file_name}' in Program Goals folder.")
-                opened_workbooks[file_name] = call_with_retry(
-                    lambda fid=file_info["id"]: gc.open_by_key(fid),
+        cache_key = (folder_key, file_name, tab_name)
+        unique_tabs.add(cache_key)
+
+        with _CACHE_LOCK:
+            rows = _GOAL_GRID_CACHE.get(cache_key)
+
+        if rows is None:
+            if goals_folder_id is None:
+                goals_folder_id = resolve_folder_path(drive_service, folder_path)
+
+            file_info = find_file_id(drive_service, file_name, goals_folder_id)
+            if not file_info:
+                raise FileNotFoundError(f"Could not find goal file '{file_name}' in Program Goals folder.")
+
+            file_id = file_info["id"]
+            with _CACHE_LOCK:
+                ss = _OPENED_WORKBOOKS_CACHE.get(file_id)
+
+            if ss is None:
+                ss = call_with_retry(
+                    lambda fid=file_id: gc.open_by_key(fid),
                     label=f"open_by_key({file_name})",
                 )
-                time.sleep(open_sleep)
+                with _CACHE_LOCK:
+                    _OPENED_WORKBOOKS_CACHE[file_id] = ss
+                if open_sleep > 0:
+                    time.sleep(open_sleep)
 
-            ss = opened_workbooks[file_name]
             try:
                 ws = call_with_retry(
                     lambda ss=ss, t=tab_name: ss.worksheet(t),
@@ -292,12 +377,14 @@ def load_program_goal_grids(
                 lambda ws=ws: ws.get_all_values(),
                 label=f"get_all_values({file_name}:{tab_name})",
             )
-            grid_cache[cache_key] = rows
-            time.sleep(read_sleep)
+            with _CACHE_LOCK:
+                _GOAL_GRID_CACHE[cache_key] = rows
+            if read_sleep > 0:
+                time.sleep(read_sleep)
 
-        grids_by_program[program] = grid_cache[cache_key]
+        grids_by_program[program] = rows
 
-    return grids_by_program, len(grid_cache)
+    return grids_by_program, len(unique_tabs)
 
 
 def load_program_goal_metrics(
@@ -360,7 +447,7 @@ def load_raw(fh, header_row=3, start_col=1):
     return df
 
 
-def write_tab(ss, tab_name, dataframe, include_index=False, include_column_header=True, ws_cache=None, write_sleep=1.2):
+def write_tab(ss, tab_name, dataframe, include_index=False, include_column_header=True, ws_cache=None, write_sleep=0.4):
     """
     Writes a DataFrame to a Google Sheet tab with 429 retries and optional worksheet-title caching.
     """

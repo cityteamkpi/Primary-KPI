@@ -5,6 +5,19 @@ import sys
 # --- Third-Party Imports ---
 import functions_framework
 
+# --- Local Shared Cache Helpers ---
+from auth_utils import get_services, reset_services_cache
+import constants
+from drive_utils import reset_drive_cache
+
+
+def _init_request_context():
+    """Resets request-scoped caches and initializes shared GCP clients once per run."""
+    reset_services_cache()
+    constants.reset_constants_cache()
+    reset_drive_cache()
+    get_services()
+
 # ==========================================
 # Input and Output Folder Names
 # ==========================================
@@ -36,6 +49,7 @@ def run_my_script(request):
     print(f"Starting task '{task}'")
 
     try:
+        _init_request_context()
         results = []
 
         if task in ["renew", "all"]:
@@ -136,6 +150,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     try:
+        _init_request_context()
         if args.task in ["renew", "all"]:
             from renew_programs_processor import run_renew_processing
             print("Running Renew Programs Processor...")

@@ -64,6 +64,13 @@ FY_QUARTERS = []
 
 OCC_CURRENT_LABEL, OCC_PRIOR_LABEL = "Current Period Actuals", "Prior Period Actuals"
 ACTUALS_WINDOWS = {}
+_is_synced = False
+
+
+def reset_constants_cache():
+    """Marks constants as unsynced so the next sync_constants() refreshes from Sheets."""
+    global _is_synced
+    _is_synced = False
 
 
 # ============================================================
@@ -90,7 +97,11 @@ def _resolve_kpis_folder_id(drive_service):
     return parent_id
 
 
-def sync_constants():
+def sync_constants(force=False):
+    global _is_synced
+    if _is_synced and not force:
+        return
+
     drive_service, _, creds = get_services()
     folder_id = _resolve_kpis_folder_id(drive_service)
     sheet_name = "FY Q Update"
@@ -177,6 +188,7 @@ def sync_constants():
         "3 Years Ago Actuals"       : (pd.Timestamp(f"{fy - 4}-09-01"), pd.Timestamp(f"{fy - 3}-08-31")),
     })
 
+    _is_synced = True
     print(f"✅ Loaded {FY_LABEL} {Q_LABEL} time windows from '{sheet_name}'.")
 
 

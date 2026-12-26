@@ -21,7 +21,9 @@ from drive_utils import (
     find_file_id,
     load_raw,
     write_tab,
+    call_with_retry,
     parse_numeric_cell,
+    load_program_goal_grids,
     load_program_goal_metrics,
     get_cumulative_quarter_metric,
 )
@@ -143,41 +145,21 @@ def _open_sheet_with_retry(gc, file_id, max_retries=4):
 
 def _load_goal_rows_cache(drive_service, gc, active_fy):
     """
-    Opens each KPI Goals workbook and reads each needed tab once,
+    Loads each KPI Goals tab once per request via shared drive_utils cache,
     returning {(file_name, tab_name): rows}.
     """
     goal_files = get_program_goal_files(active_fy)
-    goals_folder_id = resolve_folder_path(
-        drive_service,
-        ["CityTeam Impact Data", "CityTeam KPIs", active_fy, "Program Goals"],
+    grids_by_program, _ = load_program_goal_grids(
+        drive_service=drive_service,
+        gc=gc,
+        program_goal_files=goal_files,
+        fy_prefix=active_fy,
+        folder_path=["CityTeam Impact Data", "CityTeam KPIs", active_fy, "Program Goals"],
     )
-
-    opened_workbooks = {}
-    tab_rows_cache = {}
-
-    for _, (file_name, tab_name) in goal_files.items():
-        cache_key = (file_name, tab_name)
-        if cache_key in tab_rows_cache:
-            continue
-
-        if file_name not in opened_workbooks:
-            file_info = find_file_id(drive_service, file_name, goals_folder_id)
-            if not file_info:
-                raise FileNotFoundError(f"Could not find goal file '{file_name}' in Program Goals folder.")
-            opened_workbooks[file_name] = _open_sheet_with_retry(gc, file_info["id"])
-            time.sleep(1.2)
-
-        ss = opened_workbooks[file_name]
-        try:
-            ws = ss.worksheet(tab_name)
-        except gspread.WorksheetNotFound:
-            ws = ss.get_worksheet(0)
-
-        rows = ws.get_all_values()
-        time.sleep(1.2)
-        tab_rows_cache[cache_key] = rows
-
-    return tab_rows_cache
+    return {
+        goal_files[program]: rows
+        for program, rows in grids_by_program.items()
+    }
 
 
 def load_fy27_kpi_goals(drive_service, gc, active_quarter, active_fy):
@@ -692,7 +674,7 @@ def run_renew_processing(
 
         return pd.DataFrame(rows)
 
-    def write_averages_tab(out_ss, tab_name, df_avg, period_col_name):
+    def write_averages_tab(out_ss, tab_name, df_avg, period_col_name, ws_cache=None):
         if df_avg.empty:
             return
 
@@ -704,7 +686,7 @@ def run_renew_processing(
         cols = ["FY", period_col_name, f"FY {period_col_name}", "Date", "Category", "City", "Program", "Average"]
         df_out = df_out[[c for c in cols if c in df_out.columns]]
 
-        write_tab(out_ss, tab_name, df_out)
+        write_tab(out_ss, tab_name, df_out, ws_cache=ws_cache)
         print(f"✅ {tab_name} written")
 
     def process_graduates(df_base):
@@ -1073,35 +1055,40 @@ def run_renew_processing(
         spreadsheet = _open_sheet_with_retry(gc, new_sheet['id'])
         print(f"📄 Created new: '{output_file}'")
 
-    write_tab(spreadsheet, "Raw Data",                     df_raw)
-    write_tab(spreadsheet, "Renew Graduates",              df_grad)
-    write_tab(spreadsheet, "Occupancy",                    df_occ)
-    write_tab(spreadsheet, "Current Spiritual Mentorship", df_occ_all)
-    write_tab(spreadsheet, "Retention",                    df_ret)
-    write_tab(spreadsheet, "Reasons for Exit",             df_exit_reasons)
-    write_tab(spreadsheet, "ECM Clients",                  df_ecm)
+    ws_cache = {ws.title: ws for ws in call_with_retry(lambda: spreadsheet.worksheets(), label="worksheets(renew)")}
+    write_tab(spreadsheet, "Raw Data",                     df_raw,          ws_cache=ws_cache)
+    write_tab(spreadsheet, "Renew Graduates",              df_grad,         ws_cache=ws_cache)
+    write_tab(spreadsheet, "Occupancy",                    df_occ,          ws_cache=ws_cache)
+    write_tab(spreadsheet, "Current Spiritual Mentorship", df_occ_all,      ws_cache=ws_cache)
+    write_tab(spreadsheet, "Retention",                    df_ret,          ws_cache=ws_cache)
+    write_tab(spreadsheet, "Reasons for Exit",             df_exit_reasons, ws_cache=ws_cache)
+    write_tab(spreadsheet, "ECM Clients",                  df_ecm,          ws_cache=ws_cache)
 
     print("\nComputing Renew Graduates Averages...")
     write_averages_tab(
         spreadsheet, "Graduates Weekly Avg",
         compute_kpi_averages(df_grad, COL_EXIT_DATE, get_week_label, get_fy_week_label, is_weekly=True, min_fy="FY26"),
-        "Week"
+        "Week",
+        ws_cache=ws_cache,
     )
     write_averages_tab(
         spreadsheet, "Graduates Monthly Avg",
         compute_kpi_averages(df_grad, COL_EXIT_DATE, get_month, get_fy_month),
-        "Month"
+        "Month",
+        ws_cache=ws_cache,
     )
     write_averages_tab(
         spreadsheet, "Graduates Quarterly Avg",
         compute_kpi_averages(df_grad, COL_EXIT_DATE, get_quarter, get_fy_quarter),
-        "Quarter"
+        "Quarter",
+        ws_cache=ws_cache,
     )
 
-    try:
-        spreadsheet.del_worksheet(spreadsheet.worksheet("Sheet1"))
-    except Exception:
-        pass
+    if "Sheet1" in ws_cache:
+        try:
+            spreadsheet.del_worksheet(ws_cache["Sheet1"])
+        except Exception:
+            pass
 
     print(f"\n🎉 Processing complete!: {spreadsheet.url}")
 

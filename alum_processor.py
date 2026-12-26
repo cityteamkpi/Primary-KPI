@@ -14,6 +14,7 @@ from drive_utils import (
     load_raw,
     find_file_id,
     parse_numeric_cell,
+    load_program_goal_grids,
 )
 import constants
 
@@ -70,25 +71,20 @@ def load_fy27_lw_criteria(drive_service, gc):
     """
     Reads cell B5 (Living Wage criteria) from each Renew program's tab in:
       CityTeam Impact Data -> CityTeam KPIs -> FY27 -> Program Goals
+    Reuses the shared request-scoped program goal grid cache.
     """
-    goals_folder_id = resolve_folder_path(
-        drive_service,
-        ["CityTeam Impact Data", "CityTeam KPIs", "FY27", "Program Goals"]
+    grids_by_program, _ = load_program_goal_grids(
+        drive_service=drive_service,
+        gc=gc,
+        program_goal_files=RENEW_GOAL_FILES,
+        fy_prefix="FY27",
+        folder_path=["CityTeam Impact Data", "CityTeam KPIs", "FY27", "Program Goals"],
     )
     lw_map = {}
 
-    for program, (file_name, tab_name) in RENEW_GOAL_FILES.items():
-        file_info = find_file_id(drive_service, file_name, goals_folder_id)
-        if not file_info:
-            raise FileNotFoundError(f"Could not find goal file '{file_name}' in Program Goals folder.")
-
-        ss = gc.open_by_key(file_info["id"])
-        try:
-            ws = ss.worksheet(tab_name)
-        except gspread.WorksheetNotFound:
-            ws = ss.get_worksheet(0)
-
-        raw_val = ws.acell("B5").value
+    for program, rows in grids_by_program.items():
+        # Cell B5 is row index 4, column index 1
+        raw_val = rows[4][1] if len(rows) > 4 and len(rows[4]) > 1 else None
         parsed = parse_numeric_cell(raw_val, default=0.0)
         lw_map[program] = float(parsed) if pd.notna(parsed) else 0.0
 

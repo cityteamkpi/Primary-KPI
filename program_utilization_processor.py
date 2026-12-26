@@ -12,6 +12,7 @@ from drive_utils import (
     find_file_id,
     load_raw,
     write_tab,
+    call_with_retry,
     load_program_goal_metrics,
 )
 import constants
@@ -329,6 +330,7 @@ def run_utilization_processing(
         program_col = df_raw.columns[0]
 
     spreadsheet = gc.open_by_key(utilization_file_id)
+    util_ws_cache = {ws.title: ws for ws in call_with_retry(lambda: spreadsheet.worksheets(), label="worksheets(utilization)")}
     tabs_to_update = ["Renew", "Men Turning Point", "Women Turning Point", "Forward", "Post Grad Program", "Other", "APH", "Elevate"]
 
     non_post_grad_mask = ~df_raw[program_col].astype(str).str.strip().str.lower().isin(INTERN_PROGRAM_NAMES)
@@ -342,20 +344,15 @@ def run_utilization_processing(
     today_date = datetime.now(ZoneInfo("America/Los_Angeles")).strftime('%-m/%-d/%y')
 
     for tab_name in tabs_to_update:
-        try:
-            sheet = spreadsheet.worksheet(tab_name)
+        if tab_name in util_ws_cache:
+            sheet = util_ws_cache[tab_name]
             print(f"Updating tab: {tab_name}")
-        except gspread.exceptions.WorksheetNotFound:
-            if tab_name == "Post Grad Program":
-                try:
-                    sheet = spreadsheet.worksheet("Program Interns")
-                    print("Updating legacy tab 'Program Interns' as Post Grad Program")
-                except gspread.exceptions.WorksheetNotFound:
-                    print(f"Warning: Tab '{tab_name}' not found. Skipping.")
-                    continue
-            else:
-                print(f"Warning: Tab '{tab_name}' not found. Skipping.")
-                continue
+        elif tab_name == "Post Grad Program" and "Program Interns" in util_ws_cache:
+            sheet = util_ws_cache["Program Interns"]
+            print("Updating legacy tab 'Program Interns' as Post Grad Program")
+        else:
+            print(f"Warning: Tab '{tab_name}' not found. Skipping.")
+            continue
 
         df_sheet = get_as_dataframe(sheet)
         df_sheet = df_sheet.dropna(how='all')
@@ -414,7 +411,7 @@ def run_utilization_processing(
                 df_sheet.loc[today_date, children_col] = int(active_child_counts.get(base_prog, 0))
 
         df_sheet.index.name = 'Date'
-        write_tab(spreadsheet, sheet.title, df_sheet.reset_index())
+        write_tab(spreadsheet, sheet.title, df_sheet.reset_index(), ws_cache=util_ws_cache)
 
     if df_mentorship is not None:
         try:
@@ -486,7 +483,7 @@ def run_utilization_processing(
                 mentor_df.index.name = "Date"
                 mentor_df.loc[today_str] = new_row
 
-            write_tab(spreadsheet, "Mentorship", mentor_df.reset_index())
+            write_tab(spreadsheet, "Mentorship", mentor_df.reset_index(), ws_cache=util_ws_cache)
             print(f"✅ Mentorship tab updated: {new_row['Total']} clients")
 
         except Exception as e:
@@ -578,29 +575,29 @@ def run_averages_processing(
     def get_fy_year(date):
         return get_fy_label(date)
 
+    src_ws_cache = {ws.title: ws for ws in call_with_retry(lambda: src_ss.worksheets(), label="worksheets(averages_src)")}
+    out_ws_cache = {ws.title: ws for ws in call_with_retry(lambda: out_ss.worksheets(), label="worksheets(averages_out)")}
+
     def read_tab(tab_name):
-        for attempt in range(3):
-            try:
-                time.sleep(5)
-                ws = src_ss.worksheet(tab_name)
-                df = pd.DataFrame(ws.get_all_records())
-                if df.empty or "Date" not in df.columns:
-                    return None
-                df["Date"] = pd.to_datetime(df["Date"], errors="coerce", format="mixed")
-                df = df.dropna(subset=["Date"])
-                child_cols = [c for c in df.columns if str(c).endswith("Number of Children")]
-                prog_cols = [c for c in df.columns if c != "Date" and not str(c).endswith("Number of Children") and str(c) != "Total"]
-                if tab_name == "Mentorship":
-                    prog_cols = [c for c in prog_cols if c in MENTOR_PROGRAMS]
-                return df, prog_cols, child_cols
-            except Exception as e:
-                if "429" in str(e) and attempt < 2:
-                    print(f"   Rate limited on '{tab_name}', retrying in 30s...")
-                    time.sleep(30)
-                else:
-                    print(f"⚠️  Could not read tab '{tab_name}': {e}")
-                    return None
-        return None
+        ws = src_ws_cache.get(tab_name)
+        if ws is None:
+            print(f"⚠️  Tab '{tab_name}' not found in '{source_file}'.")
+            return None
+        try:
+            records = call_with_retry(lambda ws=ws: ws.get_all_records(), label=f"get_all_records({tab_name})")
+            df = pd.DataFrame(records)
+            if df.empty or "Date" not in df.columns:
+                return None
+            df["Date"] = pd.to_datetime(df["Date"], errors="coerce", format="mixed")
+            df = df.dropna(subset=["Date"])
+            child_cols = [c for c in df.columns if str(c).endswith("Number of Children")]
+            prog_cols = [c for c in df.columns if c != "Date" and not str(c).endswith("Number of Children") and str(c) != "Total"]
+            if tab_name == "Mentorship":
+                prog_cols = [c for c in prog_cols if c in MENTOR_PROGRAMS]
+            return df, prog_cols, child_cols
+        except Exception as e:
+            print(f"⚠️  Could not read tab '{tab_name}': {e}")
+            return None
 
     def compute_averages(tab_tuples, period_fn, fy_period_fn=None, is_weekly=False, include_child_avg=False):
         rows = []
@@ -665,31 +662,30 @@ def run_averages_processing(
             cols.append("Average (Child)")
         df_out = df_out[[c for c in cols if c in df_out.columns]]
 
-        try:
-            ws = out_ss.worksheet(tab_name)
-            existing = pd.DataFrame(ws.get_all_records())
+        if tab_name in out_ws_cache:
+            ws = out_ws_cache[tab_name]
+            existing = pd.DataFrame(call_with_retry(lambda ws=ws: ws.get_all_records(), label=f"get_all_records({tab_name})"))
 
             if not existing.empty and "Date" in existing.columns and period_col_name in existing.columns:
                 merge_key = ["FY", period_col_name, "Category", "Program"]
                 existing = existing[~existing.set_index(merge_key).index.isin(df_out.set_index(merge_key).index)]
                 df_out = pd.concat([existing, df_out], ignore_index=True)
             else:
-                ws.clear()
-        except gspread.exceptions.WorksheetNotFound:
-            pass
+                call_with_retry(lambda ws=ws: ws.clear(), label=f"clear({tab_name})")
 
-        write_tab(out_ss, tab_name, df_out)
+        write_tab(out_ss, tab_name, df_out, ws_cache=out_ws_cache)
         print(f"✅ {tab_name} written")
 
     occ_tabs = ["Renew", "Men Turning Point", "Women Turning Point", "Forward", "Post Grad Program", "Other", "APH", "Elevate"]
     occ_tab_tuples = []
     for tab_name in occ_tabs:
-        result = read_tab(tab_name)
-        if result is None and tab_name == "Post Grad Program":
-            result = read_tab("Program Interns")
+        actual_tab = tab_name
+        if actual_tab not in src_ws_cache and tab_name == "Post Grad Program" and "Program Interns" in src_ws_cache:
+            actual_tab = "Program Interns"
+        result = read_tab(actual_tab)
         if result:
             df_tab, prog_cols, child_cols = result
-            occ_tab_tuples.append((df_tab, prog_cols, child_cols, tab_name))
+            occ_tab_tuples.append((df_tab, prog_cols, child_cols, actual_tab))
 
     if occ_tab_tuples:
         write_averages("Occupancy Weekly Avg",    compute_averages(occ_tab_tuples, get_week_label, get_fy_week_label, is_weekly=True, include_child_avg=True), "Week", include_child_avg=True)
@@ -697,9 +693,9 @@ def run_averages_processing(
         write_averages("Occupancy Quarterly Avg", compute_averages(occ_tab_tuples, get_quarter, get_fy_quarter, include_child_avg=True), "Quarter", include_child_avg=True)
         write_averages("Occupancy Yearly Avg",    compute_averages(occ_tab_tuples, get_year, get_fy_year, include_child_avg=True), "Year", include_child_avg=True)
 
-    result = read_tab("Mentorship")
-    if result:
-        df_m, mentor_progs, mentor_child_cols = result
+    mentorship_result = read_tab("Mentorship")
+    if mentorship_result:
+        df_m, mentor_progs, mentor_child_cols = mentorship_result
         write_averages("Mentorship Weekly Avg",    compute_averages([(df_m, mentor_progs, mentor_child_cols, "Mentorship")], get_week_label, get_fy_week_label, is_weekly=True), "Week")
         write_averages("Mentorship Monthly Avg",   compute_averages([(df_m, mentor_progs, mentor_child_cols, "Mentorship")], get_month, get_fy_month), "Month")
         write_averages("Mentorship Quarterly Avg", compute_averages([(df_m, mentor_progs, mentor_child_cols, "Mentorship")], get_quarter, get_fy_quarter), "Quarter")
@@ -745,12 +741,11 @@ def run_averages_processing(
 
         df_latest_occ = df_latest_occ[["Date", "Category", "Program", "Count", "Latest Children Occupancy", "FY Q Goal"]]
 
-        write_tab(out_ss, "Latest Occupancy", df_latest_occ)
+        write_tab(out_ss, "Latest Occupancy", df_latest_occ, ws_cache=out_ws_cache)
         print("✅ Latest Occupancy tab written with Latest Children Occupancy and FY Q Goal columns")
 
-    result = read_tab("Mentorship")
-    if result:
-        df_m2, mentor_progs2, _ = result
+    if mentorship_result:
+        df_m2, mentor_progs2, _ = mentorship_result
         if not df_m2.empty:
             latest_date = df_m2["Date"].max()
             latest_row = df_m2[df_m2["Date"] == latest_date].iloc[0]
@@ -766,13 +761,14 @@ def run_averages_processing(
                 df_latest_m = pd.DataFrame(latest_m_rows)
                 df_latest_m["Category"] = df_latest_m["Program"].map(PROGRAM_CATEGORY).fillna("Other")
                 df_latest_m = df_latest_m[["Date", "Category", "Program", "Count"]]
-                write_tab(out_ss, "Latest Mentorship", df_latest_m)
+                write_tab(out_ss, "Latest Mentorship", df_latest_m, ws_cache=out_ws_cache)
                 print("✅ Latest Mentorship tab written")
 
-    try:
-        out_ss.del_worksheet(out_ss.worksheet("Sheet1"))
-    except Exception:
-        pass
+    if "Sheet1" in out_ws_cache:
+        try:
+            out_ss.del_worksheet(out_ws_cache["Sheet1"])
+        except Exception:
+            pass
 
     print(f"✅ Averages done: {out_ss.url}")
 

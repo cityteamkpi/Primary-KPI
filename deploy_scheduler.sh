@@ -15,6 +15,7 @@ COMMON_ARGS=(
     --time-zone="America/Los_Angeles"
     --uri="${FUNCTION_URL}?task=all"
     --http-method=POST
+    --attempt-deadline=900s
     --oidc-service-account-email="$COMPUTE_SVC_ACCOUNT"
     --message-body='{"task": "all"}'
 )
