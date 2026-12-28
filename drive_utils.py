@@ -1,3 +1,4 @@
+import http.client
 import io
 import math
 import random
@@ -7,8 +8,20 @@ import time
 import numpy as np
 import pandas as pd
 import gspread
+import requests
 from gspread.exceptions import APIError
 from googleapiclient.http import MediaIoBaseDownload
+from urllib3.exceptions import ProtocolError
+
+_TRANSIENT_CONNECTION_ERRORS = (
+    requests.exceptions.ConnectionError,
+    requests.exceptions.Timeout,
+    ProtocolError,
+    http.client.RemoteDisconnected,
+    ConnectionResetError,
+    BrokenPipeError,
+    TimeoutError,
+)
 
 # Request-scoped, thread-safe caches to avoid redundant Drive/Sheets API calls
 # across processors within a single `task=all` invocation.
@@ -44,7 +57,7 @@ def get_cached_download(filename, folder_id=None):
 
 
 def call_with_retry(fn, max_retries=6, base_delay=1.5, label="Sheets API"):
-    """Retries gspread/Sheets API calls on HTTP 429 rate limits with jittered backoff."""
+    """Retries gspread/Sheets API calls on HTTP 429 rate limits and transient connection drops."""
     for attempt in range(max_retries):
         try:
             return fn()
@@ -56,6 +69,12 @@ def call_with_retry(fn, max_retries=6, base_delay=1.5, label="Sheets API"):
                 raise
             sleep_s = base_delay * (2 ** attempt) + random.uniform(0.25, 0.9)
             print(f"   ⚠️ {label} 429 quota hit; retrying in {sleep_s:.1f}s (attempt {attempt + 1}/{max_retries})...")
+            time.sleep(sleep_s)
+        except _TRANSIENT_CONNECTION_ERRORS as e:
+            if attempt == max_retries - 1:
+                raise
+            sleep_s = base_delay * (2 ** attempt) + random.uniform(0.25, 0.9)
+            print(f"   ⚠️ {label} connection error ({e}); retrying in {sleep_s:.1f}s (attempt {attempt + 1}/{max_retries})...")
             time.sleep(sleep_s)
 
 

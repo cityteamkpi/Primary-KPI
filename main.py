@@ -1,6 +1,7 @@
 # --- Standard Library Imports ---
 import argparse
 import sys
+import traceback
 
 # --- Third-Party Imports ---
 import functions_framework
@@ -217,3 +218,5 @@ if __name__ == "__main__":
             run_attendance_processing()
     except Exception as e:
         print(f"Error during CLI execution: {e}")
+        traceback.print_exc()
+        sys.exit(1)

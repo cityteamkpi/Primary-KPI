@@ -3,6 +3,8 @@ import threading
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
 import gspread
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 SCOPES = [
     'https://www.googleapis.com/auth/drive',
@@ -60,6 +62,34 @@ def build_drive_service(creds=None):
     return build('drive', 'v3', credentials=creds, cache_discovery=False)
 
 
+class _ConnectionRetry(Retry):
+    """Retries idempotent methods on 5xx/connection drops, and POST only on connection drops."""
+
+    def is_retry(self, method, status_code, has_retry_after=False):
+        if method.upper() == "POST":
+            return False
+        return super().is_retry(method, status_code, has_retry_after)
+
+
+def _configure_session_retries(session, total=4, backoff_factor=0.5):
+    """Mounts a retry adapter so stale keep-alive drops (RemoteDisconnected) auto-retry."""
+    if session is None:
+        return
+    retry = _ConnectionRetry(
+        total=total,
+        connect=total,
+        read=total,
+        status=total,
+        backoff_factor=backoff_factor,
+        status_forcelist=(500, 502, 503, 504),
+        allowed_methods=frozenset({"HEAD", "GET", "PUT", "DELETE", "OPTIONS", "TRACE", "POST"}),
+        raise_on_status=False,
+    )
+    adapter = HTTPAdapter(max_retries=retry)
+    session.mount("https://", adapter)
+    session.mount("http://", adapter)
+
+
 def get_services(use_cache=True):
     """Initializes and returns (cached per request) Google Drive and GSpread clients."""
     global _cached_drive_service, _cached_gc
@@ -71,6 +101,8 @@ def get_services(use_cache=True):
     creds = get_credentials(use_cache=use_cache)
     drive_service = build('drive', 'v3', credentials=creds, cache_discovery=False)
     gc = gspread.authorize(creds)
+    _configure_session_retries(getattr(gc.http_client, 'session', None))
+    _configure_session_retries(getattr(getattr(gc.http_client, 'session', None), '_auth_request_session', None))
 
     if use_cache:
         with _AUTH_LOCK:
