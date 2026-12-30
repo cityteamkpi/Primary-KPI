@@ -82,3 +82,10 @@ Deletes the `kpi-automation-job` Cloud Function and `kpi-automation-job-trigger`
 ```bash
 ./cleanup_deployment.sh
 ```
+
+---
+To test the function before scheduling it:
+> gcloud functions call kpi-automation-job     --region="us-central1"     --data='{"task": "all"}'
+ (Note, if the entire run time is >300s (which is typically), the shell client throws a timeout error. This doesn’t affect the actual cloud run execution. The error can be ignored. Sadly 300s is fixed. )
+
+ 
