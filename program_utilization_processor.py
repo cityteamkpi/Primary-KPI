@@ -342,6 +342,7 @@ def run_utilization_processing(
     post_grad_counts_by_program = df_post_grads["Assigned_Program"].dropna().value_counts()
 
     today_date = datetime.now(ZoneInfo("America/Los_Angeles")).strftime('%-m/%-d/%y')
+    preloaded_tabs = {}
 
     for tab_name in tabs_to_update:
         if tab_name in util_ws_cache:
@@ -411,7 +412,9 @@ def run_utilization_processing(
                 df_sheet.loc[today_date, children_col] = int(active_child_counts.get(base_prog, 0))
 
         df_sheet.index.name = 'Date'
-        write_tab(spreadsheet, sheet.title, df_sheet.reset_index(), ws_cache=util_ws_cache)
+        df_to_write = df_sheet.reset_index()
+        write_tab(spreadsheet, sheet.title, df_to_write, ws_cache=util_ws_cache)
+        preloaded_tabs[sheet.title] = df_to_write
 
     if df_mentorship is not None:
         try:
@@ -483,7 +486,9 @@ def run_utilization_processing(
                 mentor_df.index.name = "Date"
                 mentor_df.loc[today_str] = new_row
 
-            write_tab(spreadsheet, "Mentorship", mentor_df.reset_index(), ws_cache=util_ws_cache)
+            df_mentor_write = mentor_df.reset_index()
+            write_tab(spreadsheet, "Mentorship", df_mentor_write, ws_cache=util_ws_cache)
+            preloaded_tabs["Mentorship"] = df_mentor_write
             print(f"✅ Mentorship tab updated: {new_row['Total']} clients")
 
         except Exception as e:
@@ -492,14 +497,15 @@ def run_utilization_processing(
     print(f"Successfully updated Google Sheet: {input_utilization_file}")
     print(f"Link: https://docs.google.com/spreadsheets/d/{utilization_file_id}")
 
-    run_averages_processing(folder_id=output_folder_id)
+    run_averages_processing(folder_id=output_folder_id, preloaded_tabs=preloaded_tabs)
 
 
 def run_averages_processing(
     source_file = 'Clients in All Programs - Processed',
     output_file = 'Clients in All Programs Average',
     source_folder_name = None,
-    folder_id = None
+    folder_id = None,
+    preloaded_tabs = None,
 ):
     drive_service, gc, _ = get_services()
     today_pt       = datetime.now(ZoneInfo("America/Los_Angeles"))
@@ -511,10 +517,12 @@ def run_averages_processing(
     source_folder_id = folder_id
     output_folder_id = folder_id
 
-    src_file = find_file_id(drive_service, source_file, source_folder_id, "application/vnd.google-apps.spreadsheet")
-    if not src_file:
-        raise FileNotFoundError(f"Source sheet not found: {source_file}")
-    src_ss = gc.open_by_key(src_file['id'])
+    src_ss = None
+    if preloaded_tabs is None:
+        src_file = find_file_id(drive_service, source_file, source_folder_id, "application/vnd.google-apps.spreadsheet")
+        if not src_file:
+            raise FileNotFoundError(f"Source sheet not found: {source_file}")
+        src_ss = gc.open_by_key(src_file['id'])
 
     out_file = find_file_id(drive_service, output_file, output_folder_id, "application/vnd.google-apps.spreadsheet")
     if out_file:
@@ -574,17 +582,32 @@ def run_averages_processing(
     def get_fy_year(date):
         return get_fy_label(date)
 
-    src_ws_cache = {ws.title: ws for ws in call_with_retry(lambda: src_ss.worksheets(), label="worksheets(averages_src)")}
+    if preloaded_tabs is None:
+        src_ws_cache = {ws.title: ws for ws in call_with_retry(lambda: src_ss.worksheets(), label="worksheets(averages_src)")}
+    else:
+        src_ws_cache = {title: None for title in preloaded_tabs}
     out_ws_cache = {ws.title: ws for ws in call_with_retry(lambda: out_ss.worksheets(), label="worksheets(averages_out)")}
 
     def read_tab(tab_name):
-        ws = src_ws_cache.get(tab_name)
-        if ws is None:
-            print(f"⚠️  Tab '{tab_name}' not found in '{source_file}'.")
-            return None
+        if preloaded_tabs is not None:
+            raw_df = preloaded_tabs.get(tab_name)
+            if raw_df is None:
+                print(f"⚠️  Tab '{tab_name}' not found in '{source_file}'.")
+                return None
+            df = raw_df.copy()
+        else:
+            ws = src_ws_cache.get(tab_name)
+            if ws is None:
+                print(f"⚠️  Tab '{tab_name}' not found in '{source_file}'.")
+                return None
+            try:
+                records = call_with_retry(lambda ws=ws: ws.get_all_records(), label=f"get_all_records({tab_name})")
+                df = pd.DataFrame(records)
+            except Exception as e:
+                print(f"⚠️  Could not read tab '{tab_name}': {e}")
+                return None
+
         try:
-            records = call_with_retry(lambda ws=ws: ws.get_all_records(), label=f"get_all_records({tab_name})")
-            df = pd.DataFrame(records)
             if df.empty or "Date" not in df.columns:
                 return None
             df["Date"] = pd.to_datetime(df["Date"], errors="coerce", format="mixed")
@@ -595,7 +618,7 @@ def run_averages_processing(
                 prog_cols = [c for c in prog_cols if c in MENTOR_PROGRAMS]
             return df, prog_cols, child_cols
         except Exception as e:
-            print(f"⚠️  Could not read tab '{tab_name}': {e}")
+            print(f"⚠️  Could not parse tab '{tab_name}': {e}")
             return None
 
     def compute_averages(tab_tuples, period_fn, fy_period_fn=None, is_weekly=False, include_child_avg=False):

@@ -1,8 +1,12 @@
 import os
+import random
 import threading
+import time
+from collections import deque
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
 import gspread
+from gspread.exceptions import APIError
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
@@ -15,6 +19,9 @@ _AUTH_LOCK = threading.Lock()
 _cached_creds = None
 _cached_drive_service = None
 _cached_gc = None
+
+_SHEETS_RATE_LOCK = threading.Lock()
+_SHEETS_READ_TIMESTAMPS = deque()
 
 
 def reset_services_cache():
@@ -90,6 +97,69 @@ def _configure_session_retries(session, total=4, backoff_factor=0.5):
     session.mount("http://", adapter)
 
 
+def _wait_for_read_slot(max_reads_per_min, window_s=60.0):
+    """Enforces a process-wide sliding-window cap on Sheets API read requests."""
+    while True:
+        with _SHEETS_RATE_LOCK:
+            now = time.monotonic()
+            while _SHEETS_READ_TIMESTAMPS and now - _SHEETS_READ_TIMESTAMPS[0] >= window_s:
+                _SHEETS_READ_TIMESTAMPS.popleft()
+            if len(_SHEETS_READ_TIMESTAMPS) < max_reads_per_min:
+                _SHEETS_READ_TIMESTAMPS.append(now)
+                return
+            wait_s = window_s - (now - _SHEETS_READ_TIMESTAMPS[0]) + 0.25
+        if wait_s > 0:
+            time.sleep(wait_s)
+
+
+def _install_gspread_guard(gc, max_reads_per_min=45, max_retries=5, base_delay=2.0):
+    """Wraps gspread's HTTPClient.request with read throttling and 429/5xx retry backoff."""
+    http_client = getattr(gc, "http_client", None)
+    if http_client is None or getattr(http_client, "_kpi_guard_installed", False):
+        return
+
+    orig_request = http_client.request
+
+    def guarded_request(method, endpoint, params=None, data=None, json=None, files=None, headers=None):
+        method_upper = method.upper()
+        is_read = (method_upper == "GET") or ("batchGet" in str(endpoint))
+
+        for attempt in range(max_retries):
+            if is_read:
+                _wait_for_read_slot(max_reads_per_min)
+
+            try:
+                return orig_request(
+                    method,
+                    endpoint,
+                    params=params,
+                    data=data,
+                    json=json,
+                    files=files,
+                    headers=headers,
+                )
+            except APIError as e:
+                resp = getattr(e, "response", None)
+                status = getattr(resp, "status_code", None)
+                # Always retry 429 (rejected before execution); only retry 5xx on non-POST methods.
+                retryable = (status == 429) or (status in (500, 502, 503, 504) and method_upper != "POST")
+                if not retryable or attempt == max_retries - 1:
+                    raise
+
+                resp_headers = getattr(resp, "headers", None) or {}
+                retry_after = resp_headers.get("Retry-After")
+                if retry_after and str(retry_after).strip().isdigit():
+                    sleep_s = float(retry_after) + 0.5
+                else:
+                    sleep_s = min(65.0, base_delay * (2 ** attempt)) + random.uniform(0.3, 1.0)
+
+                print(f"   ⚠️ Sheets API {status} on {method_upper}; retrying in {sleep_s:.1f}s (attempt {attempt + 1}/{max_retries})...")
+                time.sleep(sleep_s)
+
+    http_client.request = guarded_request
+    http_client._kpi_guard_installed = True
+
+
 def get_services(use_cache=True):
     """Initializes and returns (cached per request) Google Drive and GSpread clients."""
     global _cached_drive_service, _cached_gc
@@ -103,6 +173,7 @@ def get_services(use_cache=True):
     gc = gspread.authorize(creds)
     _configure_session_retries(getattr(gc.http_client, 'session', None))
     _configure_session_retries(getattr(getattr(gc.http_client, 'session', None), '_auth_request_session', None))
+    _install_gspread_guard(gc)
 
     if use_cache:
         with _AUTH_LOCK:

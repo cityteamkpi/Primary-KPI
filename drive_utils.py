@@ -31,6 +31,7 @@ _FOLDER_PATH_CACHE = {}
 _FILE_ID_CACHE = {}
 _DOWNLOAD_CACHE = {}
 _OPENED_WORKBOOKS_CACHE = {}
+_WORKBOOK_TABS_CACHE = {}
 _GOAL_GRID_CACHE = {}
 
 
@@ -42,6 +43,7 @@ def reset_drive_cache():
         _FILE_ID_CACHE.clear()
         _DOWNLOAD_CACHE.clear()
         _OPENED_WORKBOOKS_CACHE.clear()
+        _WORKBOOK_TABS_CACHE.clear()
         _GOAL_GRID_CACHE.clear()
 
 
@@ -381,16 +383,24 @@ def load_program_goal_grids(
                 if open_sleep > 0:
                     time.sleep(open_sleep)
 
-            try:
-                ws = call_with_retry(
-                    lambda ss=ss, t=tab_name: ss.worksheet(t),
-                    label=f"worksheet({file_name}:{tab_name})",
+            with _CACHE_LOCK:
+                cached_tabs = _WORKBOOK_TABS_CACHE.get(file_id)
+
+            if cached_tabs is None:
+                all_ws = call_with_retry(
+                    lambda ss=ss: ss.worksheets(),
+                    label=f"worksheets({file_name})",
                 )
-            except gspread.WorksheetNotFound:
-                ws = call_with_retry(
-                    lambda ss=ss: ss.get_worksheet(0),
-                    label=f"get_worksheet(0:{file_name})",
-                )
+                cached_tabs = (all_ws, {w.title: w for w in all_ws})
+                with _CACHE_LOCK:
+                    _WORKBOOK_TABS_CACHE[file_id] = cached_tabs
+
+            all_ws, ws_by_title = cached_tabs
+            ws = ws_by_title.get(tab_name)
+            if ws is None:
+                if not all_ws:
+                    raise gspread.WorksheetNotFound(f"No worksheets found in '{file_name}'")
+                ws = all_ws[0]
 
             rows = call_with_retry(
                 lambda ws=ws: ws.get_all_values(),
@@ -466,7 +476,16 @@ def load_raw(fh, header_row=3, start_col=1):
     return df
 
 
-def write_tab(ss, tab_name, dataframe, include_index=False, include_column_header=True, ws_cache=None, write_sleep=0.4):
+def write_tab(
+    ss,
+    tab_name,
+    dataframe,
+    include_index=False,
+    include_column_header=True,
+    ws_cache=None,
+    write_sleep=0.4,
+    value_input_option="RAW",
+):
     """
     Writes a DataFrame to a Google Sheet tab with 429 retries and optional worksheet-title caching.
     """
@@ -500,7 +519,9 @@ def write_tab(ss, tab_name, dataframe, include_index=False, include_column_heade
     def to_safe(val):
         if val is None or val is pd.NaT:
             return ""
-        if isinstance(val, float) and math.isnan(val):
+        if isinstance(val, float) and (math.isnan(val) or math.isinf(val)):
+            return ""
+        if isinstance(val, str) and val.lower() in ("nan", "nat", "inf", "-inf"):
             return ""
         if hasattr(val, "isoformat"):
             return val.isoformat()
@@ -514,7 +535,7 @@ def write_tab(ss, tab_name, dataframe, include_index=False, include_column_heade
         data = [[to_safe(v) for v in row] for row in df_write.values.tolist()]
 
     call_with_retry(
-        lambda: ws.update(data, value_input_option="RAW"),
+        lambda: ws.update(data, value_input_option=value_input_option),
         label=f"update({tab_name})",
     )
     print(f"   ✅ '{tab_name}' written ({len(dataframe)} rows)")

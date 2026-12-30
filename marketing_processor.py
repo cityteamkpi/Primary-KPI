@@ -1239,19 +1239,9 @@ def count_native_graduations(
   prog_set_lower = {str(p).strip().lower() for p in prog_list}
   reasons_lower = {str(r).strip().lower() for r in valid_reasons}
 
-  mask = (
+  pre_mask = (
       (exits >= fy_start)
       & (exits <= fy_end)
-      & df.apply(
-          lambda row: is_matching_program(
-              row,
-              prog_col,
-              prog_set_lower,
-              col_map,
-              allow_post_grad_fallback=allow_post_grad_fallback,
-          ),
-          axis=1,
-      )
       & (
           df[reason_col]
           .astype(str)
@@ -1260,7 +1250,21 @@ def count_native_graduations(
           .isin(reasons_lower)
       )
   )
-  df_sub = df[mask].copy()
+  df_cand = df[pre_mask]
+  if df_cand.empty:
+    return 0, pd.DataFrame()
+
+  prog_mask = df_cand.apply(
+      lambda row: is_matching_program(
+          row,
+          prog_col,
+          prog_set_lower,
+          col_map,
+          allow_post_grad_fallback=allow_post_grad_fallback,
+      ),
+      axis=1,
+  )
+  df_sub = df_cand[prog_mask].copy()
   if df_sub.empty:
     return 0, pd.DataFrame()
 
@@ -1335,49 +1339,45 @@ def count_native_tp_housed(
       if housing_check_col
       else pd.Series(pd.NaT, index=df.index)
   )
+  dt_exit_all = (
+      pd.to_datetime(df[exit_col], errors="coerce")
+      if exit_col
+      else pd.Series(pd.NaT, index=df.index)
+  )
+  effective_dates = dt_housing_all.fillna(dt_exit_all)
 
-  def eval_housed(idx, row):
-    val_n = str(row.get(h_new_col, "")).strip().lower() if h_new_col else ""
-    if val_n in ["yes", "1", "true"]:
-      return 1
-    val_o = str(row.get(h_old_col, "")).strip().lower() if h_old_col else ""
-    if val_o in ["yes", "1", "true"]:
-      return 1
-    if pd.notna(dt_housing_all.loc[idx]):
-      return 1
-    return 0
+  is_housed = dt_housing_all.notna()
+  if h_new_col:
+    is_housed |= (
+        df[h_new_col]
+        .astype(str)
+        .str.strip()
+        .str.lower()
+        .isin(["yes", "1", "true"])
+    )
+  if h_old_col:
+    is_housed |= (
+        df[h_old_col]
+        .astype(str)
+        .str.strip()
+        .str.lower()
+        .isin(["yes", "1", "true"])
+    )
 
-  df["_is_housed"] = [eval_housed(idx, row) for idx, row in df.iterrows()]
-  df_h = df[df["_is_housed"] == 1].copy()
-  if df_h.empty:
+  cand_mask = is_housed & (effective_dates >= fy_start) & (effective_dates <= fy_end)
+  df_cand = df[cand_mask]
+  if df_cand.empty:
     return 0, pd.DataFrame()
 
   tp_lower = {str(p).strip().lower() for p in tp_progs}
-  mask = df_h.apply(
+  mask = df_cand.apply(
       lambda row: is_matching_program(
           row, prog_col, tp_lower, col_map, allow_post_grad_fallback=True
       ),
       axis=1,
   )
-  df_sub = df_h[mask].copy()
-  if df_sub.empty:
-    return 0, pd.DataFrame()
-
-  dt_housing = (
-      pd.to_datetime(df_sub[housing_check_col], errors="coerce")
-      if housing_check_col
-      else pd.Series(pd.NaT, index=df_sub.index)
-  )
-  dt_exit = (
-      pd.to_datetime(df_sub[exit_col], errors="coerce")
-      if exit_col
-      else pd.Series(pd.NaT, index=df_sub.index)
-  )
-  effective_dates = dt_housing.fillna(dt_exit)
-
-  df_valid = df_sub[
-      (effective_dates >= fy_start) & (effective_dates <= fy_end)
-  ].copy()
+  df_valid = df_cand[mask].copy()
+  df_valid["_is_housed"] = 1
   if df_valid.empty:
     return 0, pd.DataFrame()
 
@@ -1419,8 +1419,7 @@ def count_native_spiritual_metric(
 ):
   if df_raw.empty:
     return 0, pd.DataFrame()
-  df = df_raw.copy()
-  col_map = {str(c).lower().strip(): c for c in df.columns}
+  col_map = {str(c).lower().strip(): c for c in df_raw.columns}
   id_col = next(
       (
           col_map[cand]
@@ -1440,79 +1439,79 @@ def count_native_spiritual_metric(
   if not prog_col:
     return 0, pd.DataFrame()
 
+  pre_mask = pd.Series(True, index=df_raw.index)
+  event_dates = pd.Series(pd.NaT, index=df_raw.index)
   if metric_label == "Mentorship":
     date_new, date_old = col_map.get(
         "start date for mentoring_7199"
     ), col_map.get("start date for mentoring_4365")
     dt_new = (
-        pd.to_datetime(df[date_new], errors="coerce")
+        pd.to_datetime(df_raw[date_new], errors="coerce")
         if date_new
-        else pd.Series(pd.NaT, index=df.index)
+        else pd.Series(pd.NaT, index=df_raw.index)
     )
     dt_old = (
-        pd.to_datetime(df[date_old], errors="coerce")
+        pd.to_datetime(df_raw[date_old], errors="coerce")
         if date_old
-        else pd.Series(pd.NaT, index=df.index)
+        else pd.Series(pd.NaT, index=df_raw.index)
     )
-    df["_event_date"] = dt_new.fillna(dt_old)
+    event_dates = dt_new.fillna(dt_old)
     flag_new, flag_old = col_map.get(
         "acquired spiritual mentor_7196"
     ), col_map.get("acquired spiritual mentor_5136")
     v_new = (
-        df[flag_new].astype(str).str.strip()
+        df_raw[flag_new].astype(str).str.strip()
         if flag_new
-        else pd.Series("", index=df.index)
+        else pd.Series("", index=df_raw.index)
     )
     v_old = (
-        df[flag_old].astype(str).str.strip()
+        df_raw[flag_old].astype(str).str.strip()
         if flag_old
-        else pd.Series("", index=df.index)
+        else pd.Series("", index=df_raw.index)
     )
-    df = df[(v_new == "Yes") | (v_old == "Yes")].copy()
+    pre_mask = (v_new == "Yes") | (v_old == "Yes")
   elif metric_label == "Reunifications":
     date_new, date_old = col_map.get("date of reunification_7018"), col_map.get(
         "date of reunification_5140"
     )
     dt_new = (
-        pd.to_datetime(df[date_new], errors="coerce")
+        pd.to_datetime(df_raw[date_new], errors="coerce")
         if date_new
-        else pd.Series(pd.NaT, index=df.index)
+        else pd.Series(pd.NaT, index=df_raw.index)
     )
     dt_old = (
-        pd.to_datetime(df[date_old], errors="coerce")
+        pd.to_datetime(df_raw[date_old], errors="coerce")
         if date_old
-        else pd.Series(pd.NaT, index=df.index)
+        else pd.Series(pd.NaT, index=df_raw.index)
     )
-    df["_event_date"] = dt_new.fillna(dt_old)
+    event_dates = dt_new.fillna(dt_old)
   elif metric_label == "Baptisms":
     date_new, date_old = col_map.get("date of baptism_7016"), col_map.get(
         "baptism date_4378"
     )
     dt_new = (
-        pd.to_datetime(df[date_new], errors="coerce")
+        pd.to_datetime(df_raw[date_new], errors="coerce")
         if date_new
-        else pd.Series(pd.NaT, index=df.index)
+        else pd.Series(pd.NaT, index=df_raw.index)
     )
     dt_old = (
-        pd.to_datetime(df[date_old], errors="coerce")
+        pd.to_datetime(df_raw[date_old], errors="coerce")
         if date_old
-        else pd.Series(pd.NaT, index=df.index)
+        else pd.Series(pd.NaT, index=df_raw.index)
     )
-    df["_event_date"] = dt_new.fillna(dt_old)
+    event_dates = dt_new.fillna(dt_old)
 
-  if df.empty:
+  cand_mask = pre_mask & (event_dates >= fy_start) & (event_dates <= fy_end)
+  df_cand = df_raw.loc[cand_mask].copy()
+  if df_cand.empty:
     return 0, pd.DataFrame()
+  df_cand["_event_date"] = event_dates.loc[cand_mask]
 
-  mask = df.apply(
+  mask = df_cand.apply(
       lambda row: matches_all_city_programs(row, loc_label, col_map),
       axis=1,
   )
-  df_sub = df[mask].copy()
-  if df_sub.empty:
-    return 0, pd.DataFrame()
-
-  dates = pd.to_datetime(df_sub["_event_date"], errors="coerce")
-  df_valid = df_sub[(dates >= fy_start) & (dates <= fy_end)].copy()
+  df_valid = df_cand[mask].copy()
   if df_valid.empty:
     return 0, pd.DataFrame()
 
@@ -1590,21 +1589,16 @@ def count_atwork_dates_from_raw(
     loc_label,
     fy_label,
     event_based=False,
+    preconsolidated_df=None,
 ):
-  if df_raw.empty:
-    return 0, pd.DataFrame()
-  df_sub_consolidated = process_atwork_raw_to_kpis(df_raw, fy_start, fy_end)
+  df_sub_consolidated = (
+      preconsolidated_df
+      if preconsolidated_df is not None
+      else process_atwork_raw_to_kpis(df_raw, fy_start, fy_end)
+  )
   if df_sub_consolidated.empty:
     return 0, pd.DataFrame()
   col_map = {str(c).lower().strip(): c for c in df_sub_consolidated.columns}
-
-  mask = df_sub_consolidated.apply(
-      lambda row: matches_all_city_programs(row, loc_label, col_map),
-      axis=1,
-  )
-  df_sub = df_sub_consolidated[mask].copy()
-  if df_sub.empty:
-    return 0, pd.DataFrame()
 
   if isinstance(date_col_names, str):
     date_col_names = [date_col_names]
@@ -1616,17 +1610,34 @@ def count_atwork_dates_from_raw(
   if not matched_cols:
     return 0, pd.DataFrame()
 
-  in_window_mask = pd.Series(False, index=df_sub.index)
-  total_events = 0
+  # Narrow to rows with at least one date in window before running program matching.
+  any_in_window = pd.Series(False, index=df_sub_consolidated.index)
+  parsed_dates = {}
   for col in matched_cols:
-    dates = pd.to_datetime(df_sub[col], errors="coerce")
-    col_in_win = (dates >= fy_start) & (dates <= fy_end)
-    in_window_mask |= col_in_win
-    total_events += int(col_in_win.sum())
+    dates = (
+        df_sub_consolidated[col]
+        if pd.api.types.is_datetime64_any_dtype(df_sub_consolidated[col])
+        else pd.to_datetime(df_sub_consolidated[col], errors="coerce")
+    )
+    parsed_dates[col] = dates
+    any_in_window |= (dates >= fy_start) & (dates <= fy_end)
 
-  df_valid = df_sub[in_window_mask].copy()
+  df_cand = df_sub_consolidated[any_in_window]
+  if df_cand.empty:
+    return 0, pd.DataFrame()
+
+  mask = df_cand.apply(
+      lambda row: matches_all_city_programs(row, loc_label, col_map),
+      axis=1,
+  )
+  df_valid = df_cand[mask].copy()
   if df_valid.empty:
     return 0, pd.DataFrame()
+
+  total_events = 0
+  for col in matched_cols:
+    dates = parsed_dates[col].loc[df_valid.index]
+    total_events += int(((dates >= fy_start) & (dates <= fy_end)).sum())
 
   actual_id_col = next(
       (
@@ -1655,11 +1666,10 @@ def count_atwork_dates_from_raw(
   return (total_events if event_based else len(df_valid)), df_valid
 
 
-def compute_native_alumni_metrics(
-    df_alumni_raw, target_fy_str, renew_progs, loc_label, fy_label
-):
-  if df_alumni_raw.empty or not renew_progs:
-    return {"sobriety": "", "housing": "", "wage": ""}, pd.DataFrame()
+def _prepare_alumni_cache(df_alumni_raw):
+  """Pre-parses alumni_raw once and groups records by (name, program) to avoid repeated scans."""
+  if df_alumni_raw.empty:
+    return None
   df = clean_df_columns(df_alumni_raw.copy())
   col_map = {str(c).lower().strip(): c for c in df.columns}
   name_col, exit_col = next(
@@ -1682,7 +1692,7 @@ def compute_native_alumni_metrics(
   )
 
   if not name_col or not exit_col or not prog_col or not reason_col:
-    return {"sobriety": "", "housing": "", "wage": ""}, pd.DataFrame()
+    return None
 
   df = df.dropna(subset=[name_col]).copy()
   checkin_col, wage_col = next(
@@ -1708,24 +1718,76 @@ def compute_native_alumni_metrics(
   if housing_col and housing_col in df.columns:
     df[housing_col] = df[housing_col].apply(clean_wage)
 
+  df_sorted = (
+      df.sort_values(by=checkin_col, kind="mergesort")
+      if (checkin_col and checkin_col in df.columns)
+      else df
+  )
+  records_by_person = dict(
+      tuple(df_sorted.groupby([name_col, prog_col], sort=False, dropna=False))
+  )
+
+  prog_lower = (
+      df[prog_col]
+      .astype(str)
+      .str.strip()
+      .str.lower()
+      .where(df[prog_col].notna(), "")
+  )
+  is_grad_reason = df[reason_col].astype(str).str.strip().isin(GRAD_REASONS)
+  df_grads_all = df[is_grad_reason & df[exit_col].notna()].copy()
+  df_grads_all["_prog_lower"] = prog_lower.loc[df_grads_all.index]
+  fy_years = df_grads_all[exit_col].dt.year + (
+      df_grads_all[exit_col].dt.month >= 9
+  ).astype(int)
+  df_grads_all["FY_Label"] = "FY" + (fy_years % 100).astype(str).str.zfill(2)
+
+  return {
+      "name_col": name_col,
+      "exit_col": exit_col,
+      "prog_col": prog_col,
+      "checkin_col": checkin_col,
+      "wage_col": wage_col,
+      "housing_col": housing_col,
+      "sober_col": sober_col,
+      "df_grads_all": df_grads_all,
+      "records_by_person": records_by_person,
+  }
+
+
+def compute_native_alumni_metrics(
+    df_alumni_raw,
+    target_fy_str,
+    renew_progs,
+    loc_label,
+    fy_label,
+    prepared_alumni=None,
+):
+  if not renew_progs:
+    return {"sobriety": "", "housing": "", "wage": ""}, pd.DataFrame()
+  cache = (
+      prepared_alumni
+      if prepared_alumni is not None
+      else _prepare_alumni_cache(df_alumni_raw)
+  )
+  if cache is None:
+    return {"sobriety": "", "housing": "", "wage": ""}, pd.DataFrame()
+
+  name_col = cache["name_col"]
+  exit_col = cache["exit_col"]
+  prog_col = cache["prog_col"]
+  checkin_col = cache["checkin_col"]
+  wage_col = cache["wage_col"]
+  housing_col = cache["housing_col"]
+  sober_col = cache["sober_col"]
+  df_grads_all = cache["df_grads_all"]
+  records_by_person = cache["records_by_person"]
+
   renew_lower = {str(p).strip().lower() for p in renew_progs}
-  mask_renew_grads = (
-      df.apply(
-          lambda r: is_matching_program(
-              r, prog_col, renew_lower, col_map, allow_post_grad_fallback=False
-          ),
-          axis=1,
-      )
-      & (df[reason_col].astype(str).str.strip().isin(GRAD_REASONS))
-      & df[exit_col].notna()
-  )
-  df_grads = df[mask_renew_grads].copy()
-  df_grads["FY_Label"] = df_grads[exit_col].apply(
-      lambda dt: ""
-      if pd.isna(dt)
-      else f"FY{str(dt.year + 1 if dt.month >= 9 else dt.year)[-2:]}"
-  )
-  df_grads_target = df_grads[df_grads["FY_Label"] == target_fy_str].copy()
+  df_grads_target = df_grads_all[
+      (df_grads_all["FY_Label"] == target_fy_str)
+      & df_grads_all["_prog_lower"].isin(renew_lower)
+  ].drop(columns=["_prog_lower"])
   if df_grads_target.empty:
     return {"sobriety": "", "housing": "", "wage": ""}, pd.DataFrame()
 
@@ -1739,11 +1801,7 @@ def compute_native_alumni_metrics(
 
   for _, row in df_grads_dedup.iterrows():
     c_name, c_prog, g_date = row[name_col], row[prog_col], row[exit_col]
-    person_records = df[
-        (df[name_col] == c_name) & (df[prog_col] == c_prog)
-    ].copy()
-    if checkin_col and checkin_col in person_records.columns:
-      person_records = person_records.sort_values(by=checkin_col)
+    person_records = records_by_person.get((c_name, c_prog), pd.DataFrame())
 
     sober_recs = (
         person_records[
@@ -2017,6 +2075,10 @@ def create_separate_processed_spreadsheet(
     doc = gc.open_by_key(file["id"])
     log(f"   ✅ Created new native Google Sheet (ID: {file['id']}).")
 
+  ws_cache = {ws.title: ws for ws in doc.worksheets()}
+  tabs_to_write = []
+  existing_ranges_to_clear = []
+
   for r_num, name, src, logic in ROWS_KPI_SPEC:
     tab_title = sanitize_sheet_title(r_num, name)
     df_processed = processed_kpi_records.get(r_num, pd.DataFrame())
@@ -2101,11 +2163,13 @@ def create_separate_processed_spreadsheet(
       log(f"   ⏭️ Skipping tab '{tab_title}' (Empty after deduplication).")
       continue
 
-    try:
-      ws = doc.worksheet(tab_title)
-      ws.clear()
-    except gspread.WorksheetNotFound:
+    if tab_title in ws_cache:
+      ws = ws_cache[tab_title]
+      escaped_title = tab_title.replace("'", "''")
+      existing_ranges_to_clear.append(f"'{escaped_title}'")
+    else:
       ws = doc.add_worksheet(title=tab_title, rows="500", cols="50")
+      ws_cache[tab_title] = ws
 
     df_clean = df_processed.astype(object).fillna("")
     headers = [str(c) for c in df_clean.columns]
@@ -2122,6 +2186,12 @@ def create_separate_processed_spreadsheet(
         ]
         for row in df_clean.values.tolist()
     ]
+    tabs_to_write.append((tab_title, ws, headers, records))
+
+  if existing_ranges_to_clear:
+    doc.values_batch_clear(body={"ranges": existing_ranges_to_clear})
+
+  for tab_title, ws, headers, records in tabs_to_write:
     ws.update(
         range_name="A1",
         values=[headers] + records,
@@ -2176,6 +2246,22 @@ def process_fiscal_year(fy_key, fy_info, gc, dfs, processed_kpi_records):
   target_grad_fy = f"FY{int(fy_key.replace('FY', '')) - 1}"
   weeks_to_date_fy27 = max((fy_end - fy_start).days / 7.0, 0.0)
 
+  df_res_raw_combined = dfs.get("res_raw_combined")
+  if df_res_raw_combined is None:
+    df_res_raw_combined = pd.concat(
+        [dfs["renew_raw"], dfs["tp_raw"]], ignore_index=True
+    )
+  df_atwork_consolidated = (
+      process_atwork_raw_to_kpis(dfs["atwork_raw"], fy_start, fy_end)
+      if not dfs["atwork_raw"].empty
+      else pd.DataFrame()
+  )
+  prepared_alumni = (
+      dfs["_prepared_alumni"]
+      if "_prepared_alumni" in dfs
+      else _prepare_alumni_cache(dfs["alumni_raw"])
+  )
+
   for loc_name, col_idx in COLUMN_INDICES.items():
     renew_progs, tp_progs, fwd_post_grad_progs, connect_progs = (
         PROGRAM_MAP[loc_name]["renew"],
@@ -2186,9 +2272,6 @@ def process_fiscal_year(fy_key, fy_info, gc, dfs, processed_kpi_records):
     all_loc_progs, res_progs = (
         renew_progs + tp_progs + fwd_post_grad_progs + connect_progs,
         renew_progs + tp_progs,
-    )
-    df_res_raw_combined = pd.concat(
-        [dfs["renew_raw"], dfs["tp_raw"]], ignore_index=True
     )
 
     val_r5, df_r5 = count_residential_enrollments(
@@ -2449,10 +2532,20 @@ def process_fiscal_year(fy_key, fy_info, gc, dfs, processed_kpi_records):
     fy_num = int(fy_key.replace("FY", ""))
     sobriety_grad_fy = f"FY{fy_num - 2}" if fy_key == "FY27" else target_grad_fy
     alum_metrics_sobriety, df_alum_sobriety = compute_native_alumni_metrics(
-        dfs["alumni_raw"], sobriety_grad_fy, renew_progs, loc_name, fy_key
+        dfs["alumni_raw"],
+        sobriety_grad_fy,
+        renew_progs,
+        loc_name,
+        fy_key,
+        prepared_alumni=prepared_alumni,
     )
     alum_metrics_renew, df_alum = compute_native_alumni_metrics(
-        dfs["alumni_raw"], target_grad_fy, renew_progs, loc_name, fy_key
+        dfs["alumni_raw"],
+        target_grad_fy,
+        renew_progs,
+        loc_name,
+        fy_key,
+        prepared_alumni=prepared_alumni,
     )
     cell_updates.extend([
         {
@@ -2503,6 +2596,7 @@ def process_fiscal_year(fy_key, fy_info, gc, dfs, processed_kpi_records):
         loc_name,
         fy_key,
         event_based=False,
+        preconsolidated_df=df_atwork_consolidated,
     )
     cell_updates.append(
         {"row": ROW_JOBS_ATTAINED, "col": col_idx, "val": val_r31}
@@ -2521,6 +2615,7 @@ def process_fiscal_year(fy_key, fy_info, gc, dfs, processed_kpi_records):
         loc_name,
         fy_key,
         event_based=True,
+        preconsolidated_df=df_atwork_consolidated,
     )
     cell_updates.append(
         {"row": ROW_CREDENTIALS_ATTAINED, "col": col_idx, "val": val_r32}
@@ -2539,6 +2634,7 @@ def process_fiscal_year(fy_key, fy_info, gc, dfs, processed_kpi_records):
         loc_name,
         fy_key,
         event_based=False,
+        preconsolidated_df=df_atwork_consolidated,
     )
     cnt_id, df_id = count_atwork_dates_from_raw(
         dfs["atwork_raw"],
@@ -2548,6 +2644,7 @@ def process_fiscal_year(fy_key, fy_info, gc, dfs, processed_kpi_records):
         loc_name,
         fy_key,
         event_based=False,
+        preconsolidated_df=df_atwork_consolidated,
     )
     cnt_ss, df_ss = count_atwork_dates_from_raw(
         dfs["atwork_raw"],
@@ -2557,6 +2654,7 @@ def process_fiscal_year(fy_key, fy_info, gc, dfs, processed_kpi_records):
         loc_name,
         fy_key,
         event_based=False,
+        preconsolidated_df=df_atwork_consolidated,
     )
     cell_updates.append({
         "row": ROW_IDS_CARDS_DOCS,
@@ -2578,6 +2676,7 @@ def process_fiscal_year(fy_key, fy_info, gc, dfs, processed_kpi_records):
         loc_name,
         fy_key,
         event_based=False,
+        preconsolidated_df=df_atwork_consolidated,
     )
     cell_updates.append(
         {"row": ROW_DRIVERS_LICENSES, "col": col_idx, "val": val_r34}
@@ -2596,6 +2695,7 @@ def process_fiscal_year(fy_key, fy_info, gc, dfs, processed_kpi_records):
         loc_name,
         fy_key,
         event_based=False,
+        preconsolidated_df=df_atwork_consolidated,
     )
     cell_updates.append({"row": ROW_HSE_ATTAINED, "col": col_idx, "val": val_r35})
     if not df_r35.empty:
@@ -2612,6 +2712,7 @@ def process_fiscal_year(fy_key, fy_info, gc, dfs, processed_kpi_records):
         loc_name,
         fy_key,
         event_based=False,
+        preconsolidated_df=df_atwork_consolidated,
     )
     cell_updates.append(
         {"row": ROW_BANK_ACCOUNTS, "col": col_idx, "val": val_r36}
@@ -2754,32 +2855,37 @@ def run_marketing_processor():
           == "application/vnd.google-apps.spreadsheet"
       ):
         occ_ss = gc.open_by_key(occ_file_res["id"])
-        try:
-          df_occ = clean_df_columns(
-              pd.DataFrame(occ_ss.worksheet("Latest Occupancy").get_all_records())
-          )
-        except Exception:
-          pass
-        try:
-          df_occ_yearly = clean_df_columns(
-              pd.DataFrame(occ_ss.worksheet("Occupancy Yearly Avg").get_all_records())
-          )
-        except Exception:
-          pass
-        try:
-          df_occ_monthly = clean_df_columns(
-              pd.DataFrame(occ_ss.worksheet("Occupancy Monthly Avg").get_all_records())
-          )
-        except Exception:
-          pass
-        try:
-          df_ment_occ = clean_df_columns(
-              pd.DataFrame(
-                  occ_ss.worksheet("Latest Mentorship").get_all_records()
-              )
-          )
-        except Exception:
-          pass
+        occ_ws_cache = {ws.title: ws for ws in occ_ss.worksheets()}
+        if "Latest Occupancy" in occ_ws_cache:
+          try:
+            df_occ = clean_df_columns(
+                pd.DataFrame(occ_ws_cache["Latest Occupancy"].get_all_records())
+            )
+          except Exception:
+            pass
+        if "Occupancy Yearly Avg" in occ_ws_cache:
+          try:
+            df_occ_yearly = clean_df_columns(
+                pd.DataFrame(occ_ws_cache["Occupancy Yearly Avg"].get_all_records())
+            )
+          except Exception:
+            pass
+        if "Occupancy Monthly Avg" in occ_ws_cache:
+          try:
+            df_occ_monthly = clean_df_columns(
+                pd.DataFrame(occ_ws_cache["Occupancy Monthly Avg"].get_all_records())
+            )
+          except Exception:
+            pass
+        if "Latest Mentorship" in occ_ws_cache:
+          try:
+            df_ment_occ = clean_df_columns(
+                pd.DataFrame(
+                    occ_ws_cache["Latest Mentorship"].get_all_records()
+                )
+            )
+          except Exception:
+            pass
       else:
         fh_occ, _, _ = download_drive_file(
             main_drive_service,
@@ -2864,6 +2970,10 @@ def run_marketing_processor():
       ),
       "clients_all_raw": parse_clients_all_file(downloads["clients_all"][0]),
   }
+  dfs["res_raw_combined"] = pd.concat(
+      [dfs["renew_raw"], dfs["tp_raw"]], ignore_index=True
+  )
+  dfs["_prepared_alumni"] = _prepare_alumni_cache(dfs["alumni_raw"])
 
   processed_kpi_records = {}
   for fy_key, fy_info in FY_CONFIGS.items():

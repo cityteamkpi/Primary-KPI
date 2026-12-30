@@ -8,6 +8,7 @@ import numpy as np
 import gspread
 from auth_utils import get_services
 from drive_utils import (
+    call_with_retry,
     resolve_folder_id,
     resolve_folder_path,
     download_drive_file,
@@ -15,6 +16,7 @@ from drive_utils import (
     find_file_id,
     parse_numeric_cell,
     load_program_goal_grids,
+    write_tab,
 )
 import constants
 
@@ -143,48 +145,6 @@ def get_grad_wage(group):
             return float(grad_checked[COL_WAGE].iloc[0])
 
     return max_nonzero(group[COL_WAGE])
-
-
-def write_tab(spreadsheet, tab_name, df):
-    """Writes DataFrame to Google Sheets replacing all non-compliant JSON values
-    (NaN, NaT, Inf, Timestamps, Python datetimes) with standard Python strings or None.
-    """
-    needed_rows = max(len(df) + 1, 1)
-    needed_cols = max(len(df.columns), 1)
-
-    try:
-        worksheet = spreadsheet.worksheet(tab_name)
-        if worksheet.row_count < needed_rows or worksheet.col_count < needed_cols:
-            worksheet.resize(rows=max(needed_rows, worksheet.row_count),
-                              cols=max(needed_cols, worksheet.col_count))
-        worksheet.clear()
-    except gspread.exceptions.WorksheetNotFound:
-        worksheet = spreadsheet.add_worksheet(title=tab_name, rows=needed_rows, cols=needed_cols)
-
-    if df.empty:
-        worksheet.update([df.columns.tolist()])
-        return
-
-    df_clean = df.fillna("")
-    records = df_clean.to_dict(orient="records")
-    clean_rows = []
-
-    for row in records:
-        clean_row = []
-        for val in row.values():
-            if pd.isna(val) or (isinstance(val, float) and (math.isnan(val) or math.isinf(val))):
-                clean_row.append("")
-            elif isinstance(val, (pd.Timestamp, pd.DatetimeIndex, datetime.datetime, datetime.date)):
-                clean_row.append(str(val)[:10])
-            elif isinstance(val, str) and val.lower() in ("nan", "nat", "inf", "-inf"):
-                clean_row.append("")
-            else:
-                clean_row.append(val)
-        clean_rows.append(clean_row)
-
-    headers = [str(c) if c is not None else "" for c in df.columns.tolist()]
-    values = [headers] + clean_rows
-    worksheet.update(values)
 
 
 def analyze_client(name, program, grad_date, df_raw_parsed, df_merged, lw_criteria_map):
@@ -606,16 +566,18 @@ def run_alum_processing(
         ss = gc.open_by_key(new_sheet['id'])
 
     print(f"Writing tabs to {ss.url}...")
+    ws_cache = {ws.title: ws for ws in call_with_retry(lambda: ss.worksheets(), label="worksheets(alumni)")}
 
-    write_tab(ss, "Raw Data", df_raw_complete)
-    write_tab(ss, "Sobriety", df_sobriety)
-    write_tab(ss, "Living Wage", df_lw)
-    write_tab(ss, "Housing", df_housing)
-    write_tab(ss, "Detailed Analysis", detailed_df)
-    write_tab(ss, "Aftercare", df_aftercare)
+    write_tab(ss, "Raw Data", df_raw_complete, ws_cache=ws_cache, value_input_option="USER_ENTERED")
+    write_tab(ss, "Sobriety", df_sobriety, ws_cache=ws_cache, value_input_option="USER_ENTERED")
+    write_tab(ss, "Living Wage", df_lw, ws_cache=ws_cache, value_input_option="USER_ENTERED")
+    write_tab(ss, "Housing", df_housing, ws_cache=ws_cache, value_input_option="USER_ENTERED")
+    write_tab(ss, "Detailed Analysis", detailed_df, ws_cache=ws_cache, value_input_option="USER_ENTERED")
+    write_tab(ss, "Aftercare", df_aftercare, ws_cache=ws_cache, value_input_option="USER_ENTERED")
 
     try:
-        ss.del_worksheet(ss.worksheet("Sheet1"))
+        if "Sheet1" in ws_cache:
+            ss.del_worksheet(ws_cache["Sheet1"])
     except Exception:
         pass
 
