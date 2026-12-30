@@ -19,6 +19,8 @@ Output Tabs:
 
 import re
 import warnings
+from datetime import datetime
+from zoneinfo import ZoneInfo
 import pandas as pd
 import numpy as np
 import gspread
@@ -178,21 +180,52 @@ ALUM_GRAD_REASONS = ["Graduation", "Completer", "Completion of Program"]
 # =============================================================================
 # Shared Helper Functions
 # =============================================================================
-def load_fy27_kpi_goals(drive_service, gc, active_quarter):
-    metrics = load_program_goal_metrics(
+def load_fy27_kpi_goals(drive_service, gc, active_quarter, goal_quarter=None):
+    if goal_quarter is None:
+        goal_quarter = active_quarter
+
+    reporting_specs = {
+        "capacity":  {"patterns": r"^capacity$",  "mode": "point", "default": np.nan},
+        "occupancy": {"patterns": r"^occupancy$", "mode": "point", "default": np.nan},
+    }
+    goal_specs = {
+        "graduates": {"patterns": r"^graduates",            "mode": "cumulative", "default": 0},
+        "housed":    {"patterns": r"^successfully housed$", "mode": "cumulative", "default": 0},
+    }
+
+    if goal_quarter == active_quarter:
+        metrics = load_program_goal_metrics(
+            drive_service=drive_service,
+            gc=gc,
+            program_goal_files=PROGRAM_GOAL_FILES,
+            active_quarter=active_quarter,
+            fy_prefix="FY27",
+            metric_specs={**reporting_specs, **goal_specs},
+        )
+        return metrics["capacity"], metrics["occupancy"], metrics["graduates"], metrics["housed"]
+
+    reporting_metrics = load_program_goal_metrics(
         drive_service=drive_service,
         gc=gc,
         program_goal_files=PROGRAM_GOAL_FILES,
         active_quarter=active_quarter,
         fy_prefix="FY27",
-        metric_specs={
-            "capacity":  {"patterns": r"^capacity$",            "mode": "point",      "default": np.nan},
-            "occupancy": {"patterns": r"^occupancy$",           "mode": "point",      "default": np.nan},
-            "graduates": {"patterns": r"^graduates",            "mode": "cumulative", "default": 0},
-            "housed":    {"patterns": r"^successfully housed$", "mode": "cumulative", "default": 0},
-        },
+        metric_specs=reporting_specs,
     )
-    return metrics["capacity"], metrics["occupancy"], metrics["graduates"], metrics["housed"]
+    goal_metrics = load_program_goal_metrics(
+        drive_service=drive_service,
+        gc=gc,
+        program_goal_files=PROGRAM_GOAL_FILES,
+        active_quarter=goal_quarter,
+        fy_prefix="FY27",
+        metric_specs=goal_specs,
+    )
+    return (
+        reporting_metrics["capacity"],
+        reporting_metrics["occupancy"],
+        goal_metrics["graduates"],
+        goal_metrics["housed"],
+    )
 
 
 def load_graduate_projections(drive_service, gc):
@@ -1086,10 +1119,13 @@ def run_ops_processing(
 
     q_start_ts     = pd.Timestamp(constants.CURRENT_Q_START)
     active_quarter = constants.get_fiscal_quarter(q_start_ts)
-    print(f"Active Reporting Quarter: {constants.get_fiscal_year(q_start_ts)} {active_quarter}")
+    today_pt       = datetime.now(ZoneInfo("America/Los_Angeles"))
+    goal_quarter   = constants.get_fiscal_quarter(today_pt)
+    print(f"Active Reporting Quarter (FY Q Update): {constants.get_fiscal_year(q_start_ts)} {active_quarter}")
+    print(f"Active Goal Quarter ({today_pt.strftime('%Y-%m-%d')}): {goal_quarter}")
 
     capacity_map, occ_goal_map, grad_goal_map, housed_goal_map = load_fy27_kpi_goals(
-        drive_service, gc, active_quarter
+        drive_service, gc, active_quarter, goal_quarter=goal_quarter
     )
     projections_map = load_graduate_projections(drive_service, gc)
 

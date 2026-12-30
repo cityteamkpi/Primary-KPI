@@ -502,10 +502,9 @@ def run_averages_processing(
     folder_id = None
 ):
     drive_service, gc, _ = get_services()
-    constants.sync_constants()
-
-    q_start_ts     = pd.Timestamp(constants.CURRENT_Q_START)
-    active_quarter = constants.get_fiscal_quarter(q_start_ts)
+    today_pt       = datetime.now(ZoneInfo("America/Los_Angeles"))
+    active_quarter = constants.get_fiscal_quarter(today_pt)
+    print(f"📅 Active Fiscal Quarter ({today_pt.strftime('%Y-%m-%d')}): {active_quarter}")
 
     if folder_id is None:
         folder_id = resolve_folder_id(drive_service, source_folder_name, "Source")
